@@ -1558,11 +1558,18 @@ async function subirAESP32() {
     showStatus("Tu navegador no soporta Web Serial API. Usa Chrome o Edge en HTTPS.", "err");
     return;
   }
-  var espLib = (typeof esptooljs !== "undefined") ? esptooljs : (window.esptooljs || window.EspLoader || null);
-  if (!espLib) {
+
+  var espLib =
+    (typeof esptooljs !== "undefined" && esptooljs) ||
+    window.esptooljs ||
+    window["esptool-js"] ||
+    window.EspLoader ||
+    null;
+
+  if (!espLib || !espLib.Transport || !espLib.ESPLoader) {
     showStatus("No se pudo cargar esptool-js desde el CDN. Revisa la pestaña Red (F12) o bloqueadores.", "err");
     return;
-}
+  }
 
   var code = generarCodigo();
   if (!code) return;
@@ -1586,7 +1593,8 @@ async function subirAESP32() {
     btn.innerHTML = '<span class="spinner"></span>Compilando...';
     showStatus("Compilando codigo ESP32 en Render (" + fqbn + ")...", "info");
 
-    var response = await fetch(COMPILER_URL + "/compile", {
+    var baseUrl = String(COMPILER_URL || "").replace(/\/+$/, "");
+    var response = await fetch(baseUrl + "/compile", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: code, fqbn: fqbn })
@@ -1619,7 +1627,7 @@ async function subirAESP32() {
     btn.innerHTML = '<span class="spinner"></span>Puerto USB...';
     showStatus("Selecciona el puerto USB (CP210x / CH340) de tu ESP32...", "info");
     device = await navigator.serial.requestPort();
-    transport = new esptooljs.Transport(device, true);
+    transport = new espLib.Transport(device, true);
 
     var espLoaderTerminal = {
       clean: function() {},
@@ -1630,7 +1638,7 @@ async function subirAESP32() {
     btn.innerHTML = '<span class="spinner"></span>Conectando...';
     showStatus("Conectando con el bootloader del ESP32 (si no conecta, manten presionado BOOT)...", "info");
 
-    var esploader = new esptooljs.ESPLoader({
+    var esploader = new espLib.ESPLoader({
       transport: transport,
       baudrate: baudRate,
       terminal: espLoaderTerminal
@@ -1664,7 +1672,6 @@ async function subirAESP32() {
     btn.innerHTML = originalText;
   }
 }
-
 function showStatus(msg, type) {
   var el = document.getElementById("statusArea");
   el.textContent = msg;
