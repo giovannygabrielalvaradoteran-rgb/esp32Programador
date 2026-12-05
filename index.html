@@ -1558,10 +1558,11 @@ async function subirAESP32() {
     showStatus("Tu navegador no soporta Web Serial API. Usa Chrome o Edge en HTTPS.", "err");
     return;
   }
-  if (typeof esptooljs === "undefined") {
-    showStatus("No se cargo la libreria esptool-js. Revisa tu conexion a internet.", "err");
+  var espLib = (typeof esptooljs !== "undefined") ? esptooljs : (window.esptooljs || window.EspLoader || null);
+  if (!espLib) {
+    showStatus("No se pudo cargar esptool-js desde el CDN. Revisa la pestaña Red (F12) o bloqueadores.", "err");
     return;
-  }
+}
 
   var code = generarCodigo();
   if (!code) return;
