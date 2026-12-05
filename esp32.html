@@ -1,0 +1,1834 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Blockly ESP32 + Monitor Serial (Web Serial)</title>
+<script src="https://unpkg.com/blockly/blockly.min.js"></script>
+<script src="https://unpkg.com/blockly/msg/es.js"></script>
+<script src="https://unpkg.com/esptool-js@0.4.5/bundle.js"></script>
+<style>
+*{box-sizing:border-box;}
+body {font-family:"Segoe UI",Arial,sans-serif;margin:0;padding:15px;background:#f0f2f5;}
+h2{color:#1f2937;margin-bottom:8px;font-size:22px;display:flex;align-items:center;gap:10px;}
+.badge-esp{background:#E7352C;color:#fff;font-size:12px;padding:3px 9px;border-radius:12px;font-weight:bold;letter-spacing:0.5px;}
+.main-container {display:flex;gap:15px;}
+.left-panel {flex:1;min-width:0;}
+.right-panel {width:380px;display:flex;flex-direction:column;gap:10px;}
+#blocklyDiv {height:460px;width:100%;border:2px solid #E7352C;border-radius:8px;background:#fff;}
+.top-bar {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;}
+.top-bar button,.controls button,.serial-controls button,.serial-send-row button {padding:8px 14px;font-size:13px;cursor:pointer;border:none;border-radius:5px;font-weight:bold;transition:all 0.2s;}
+.top-bar button:hover,.controls button:hover,.serial-controls button:hover,.serial-send-row button:hover {transform:translateY(-1px);box-shadow:0 2px 6px rgba(0,0,0,0.15);}
+.controls {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;}
+.controls select {padding:8px 10px;font-size:13px;border-radius:5px;border:1px solid #bbb;background:#fff;color:#333;font-weight:600;}
+.btn-generar {background:#E7352C;color:white;}
+.btn-descargar {background:#6c757d;color:white;}
+.btn-subir {background:#28a745;color:white;}
+.btn-subir:disabled {background:#6c757d;cursor:not-allowed;transform:none;}
+.btn-guardar {background:#fd7e14;color:white;}
+.btn-cargar {background:#6f42c1;color:white;}
+.btn-ejemplo {background:#17a2b8;color:white;}
+.btn-serial-start {background:#28a745;color:white;}
+.btn-serial-stop {background:#dc3545;color:white;}
+.btn-serial-clear {background:#6c757d;color:white;}
+.btn-serial-send {background:#E7352C;color:white;padding:7px 12px !important;}
+#codeArea {width:100%;height:160px;font-family:"Fira Code","Courier New",monospace;font-size:12px;margin-top:10px;padding:10px;border:2px solid #ddd;border-radius:8px;background:#1e1e1e;color:#d4d4d4;resize:vertical;}
+#statusArea {margin-top:8px;padding:8px 12px;border-radius:5px;font-size:13px;display:none;align-items:center;gap:6px;}
+.status-ok {background:#d4edda;color:#155724;border:1px solid #c3e6cb;display:flex !important;}
+.status-err {background:#f8d7da;color:#721c24;border:1px solid #f5c6cb;display:flex !important;}
+.status-info {background:#d1ecf1;color:#0c5460;border:1px solid #bee5eb;display:flex !important;}
+.spinner {width:14px;height:14px;border:2px solid #ccc;border-top:2px solid #E7352C;border-radius:50%;animation:spin 0.8s linear infinite;display:inline-block;vertical-align:middle;margin-right:6px;}
+@keyframes spin {0%{transform:rotate(0deg);}100%{transform:rotate(360deg);}}
+.hint {color:#666;font-size:12px;margin-left:auto;}
+input[type="file"]{display:none;}
+.serial-panel {background:#1e1e1e;border:2px solid #333;border-radius:8px;display:flex;flex-direction:column;height:460px;}
+.serial-header {background:#2d2d2d;padding:10px 14px;border-radius:6px 6px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #444;}
+.serial-header h3{color:#fff;margin:0;font-size:15px;flex:1;}
+.serial-header select,.serial-send-row select {padding:5px 8px;border-radius:4px;border:1px solid #555;background:#333;color:#fff;font-size:12px;}
+.serial-header .serial-status {width:10px;height:10px;border-radius:50%;background:#dc3545;}
+.serial-header .serial-status.active {background:#28a745;box-shadow:0 0 6px #28a745;}
+#serialOutput {flex:1;padding:10px;font-family:"Fira Code","Courier New",monospace;font-size:13px;color:#d4d4d4;overflow-y:auto;white-space:pre-wrap;word-break:break-word;}
+.serial-send-row {padding:8px 14px;background:#252526;border-top:1px solid #444;display:flex;gap:6px;align-items:center;}
+.serial-send-row input {flex:1;min-width:0;padding:7px 9px;border-radius:4px;border:1px solid #555;background:#1e1e1e;color:#fff;font-family:"Fira Code","Courier New",monospace;font-size:13px;}
+.serial-send-row input:focus {outline:none;border-color:#E7352C;}
+.serial-controls {padding:10px 14px;background:#2d2d2d;border-radius:0 0 6px 6px;border-top:1px solid #444;display:flex;gap:8px;}
+@media (max-width: 900px) {
+  .main-container {flex-direction:column;}
+  .right-panel {width:100%;}
+}
+</style>
+</head>
+<body>
+<h2>Blockly ESP32 + Monitor Serial <span class="badge-esp">ESP32</span></h2>
+<div class="main-container">
+<div class="left-panel">
+<div class="top-bar">
+<button class="btn-guardar" onclick="guardarProyecto()">Guardar</button>
+<button class="btn-cargar" onclick="document.getElementById('fileInput').click()">Cargar</button>
+<input type="file" id="fileInput" accept=".json" onchange="cargarProyecto(this)">
+<button class="btn-ejemplo" onclick="cargarEjemplo('blink')">Blink (GPIO 2)</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('semaforo')">Semaforo</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('servo')">Servo</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('ultrasonido')">Ultrasonido</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('serial_led')">Control Serial</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('wifi_conectar')">Wi-Fi Conectar</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('wifi_web_led')">Servidor Web LED</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('bt_esp32_led')">Bluetooth ESP32</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('meteo')">Estacion Meteo</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('parpadeo_millis')">Parpadeo sin esperar</button>
+</div>
+<div id="blocklyDiv"></div>
+<div class="controls">
+<button class="btn-generar" onclick="generarCodigo()">Generar Codigo</button>
+<button class="btn-descargar" onclick="descargarCodigo()">Descargar .ino</button>
+<select id="espTarget">
+  <option value="esp32:esp32:esp32|460800">ESP32 Dev Module (460800)</option>
+  <option value="esp32:esp32:esp32|115200">ESP32 Dev Module (115200)</option>
+  <option value="esp32:esp32:esp32s3|460800">ESP32-S3 Dev Module (460800)</option>
+  <option value="esp32:esp32:esp32c3|460800">ESP32-C3 Dev Module (460800)</option>
+</select>
+<button class="btn-subir" id="btnSubir" onclick="subirAESP32()">Subir a ESP32</button>
+<span class="hint">Web Serial · Chrome/Edge</span>
+</div>
+<div id="statusArea"></div>
+<textarea id="codeArea" placeholder="El codigo ESP32 (C++ Arduino) aparecera aqui..."></textarea>
+</div>
+<div class="right-panel">
+<div class="serial-panel">
+<div class="serial-header">
+<h3>Monitor Serial</h3>
+<div class="serial-status" id="serialStatus"></div>
+<select id="serialBaud">
+<option value="115200" selected>115200 baud</option>
+<option value="9600">9600 baud</option>
+<option value="57600">57600 baud</option>
+<option value="74880">74880 baud</option>
+</select>
+</div>
+<div id="serialOutput"></div>
+<div class="serial-send-row">
+<input type="text" id="serialInput" placeholder="Enviar texto (ej. 1 o 0)..." onkeydown="if(event.key==='Enter') enviarSerial()">
+<select id="serialLineEnding" title="Fin de linea">
+<option value="\n">NL (\n)</option>
+<option value="\r\n">CR+NL</option>
+<option value="">Sin fin</option>
+</select>
+<button class="btn-serial-send" onclick="enviarSerial()">Enviar</button>
+</div>
+<div class="serial-controls">
+<button class="btn-serial-start" id="btnSerialStart" onclick="iniciarMonitor()">Iniciar</button>
+<button class="btn-serial-stop" id="btnSerialStop" onclick="detenerMonitor()">Detener</button>
+<button class="btn-serial-clear" id="btnSerialClear" onclick="limpiarMonitor()">Limpiar</button>
+</div>
+</div>
+</div>
+</div>
+<xml id="toolbox" style="display:none">
+<category name="ESP32" colour="#E7352C">
+<block type="esp32_setup_loop"></block>
+<block type="esp32_pin_mode"></block>
+<block type="esp32_digital_write"></block>
+<block type="esp32_digital_read"></block>
+<block type="esp32_analog_write"></block>
+<block type="esp32_analog_read"></block>
+<block type="esp32_touch_read"></block>
+<block type="esp32_hall_read"></block>
+<block type="esp32_delay"></block>
+<block type="esp32_serial_begin"></block>
+<block type="esp32_serial_print"></block>
+<block type="esp32_serial_println"></block>
+<block type="esp32_serial_available"></block>
+<block type="esp32_serial_leer_texto"></block>
+<block type="esp32_serial_texto"></block>
+<block type="esp32_serial_read_string"></block>
+</category>
+<category name="Wi-Fi" colour="#0284C7">
+<block type="esp32_wifi_connect"></block>
+<block type="esp32_wifi_connected"></block>
+<block type="esp32_wifi_ip"></block>
+<block type="esp32_wifi_rssi"></block>
+<block type="esp32_webserver_begin"></block>
+<block type="esp32_webserver_handle"></block>
+<block type="esp32_webserver_on"></block>
+<block type="esp32_webserver_send"></block>
+<block type="esp32_http_get"></block>
+</category>
+<category name="Bluetooth ESP32" colour="#2980B9">
+<block type="esp32_bt_begin"></block>
+<block type="esp32_bt_available"></block>
+<block type="esp32_bt_leer_texto"></block>
+<block type="esp32_bt_texto"></block>
+<block type="esp32_bt_read_string"></block>
+<block type="esp32_bt_print"></block>
+<block type="esp32_bt_println"></block>
+</category>
+<category name="Salidas" colour="#E74C3C">
+<block type="esp32_tone"></block>
+<block type="esp32_no_tone"></block>
+<block type="esp32_melodia"></block>
+<block type="esp32_servo_attach"></block>
+<block type="esp32_servo_write"></block>
+<block type="esp32_servo360_write"></block>
+<block type="esp32_rgb"></block>
+<block type="esp32_motor"></block>
+</category>
+<category name="Sensores" colour="#9B59B6">
+<block type="esp32_ultrasonic_read"></block>
+<block type="esp32_dht_temp"></block>
+<block type="esp32_dht_hum"></block>
+<block type="esp32_potentiometer"></block>
+<block type="esp32_ldr"></block>
+<block type="esp32_button"></block>
+<block type="esp32_joystick_x"></block>
+<block type="esp32_joystick_y"></block>
+<block type="esp32_joystick_button"></block>
+</category>
+<category name="Sensores Avanzados" colour="#D35400">
+<block type="esp32_bmp_begin"></block>
+<block type="esp32_bmp_temp"></block>
+<block type="esp32_bmp_pressure"></block>
+<block type="esp32_bmp_altitude"></block>
+<block type="esp32_mq_read"></block>
+<block type="esp32_sound_read"></block>
+<block type="esp32_pir_read"></block>
+<block type="esp32_ld2410_read"></block>
+<block type="esp32_vl53_begin"></block>
+<block type="esp32_vl53_distance"></block>
+<block type="esp32_rfid_begin"></block>
+<block type="esp32_rfid_present"></block>
+<block type="esp32_rfid_uid"></block>
+<block type="esp32_rfid_stop"></block>
+</category>
+<category name="Pantalla y Luces" colour="#16A085">
+<block type="esp32_lcd_begin"></block>
+<block type="esp32_lcd_clear"></block>
+<block type="esp32_lcd_print"></block>
+<block type="esp32_oled_begin"></block>
+<block type="esp32_oled_clear"></block>
+<block type="esp32_oled_print"></block>
+<block type="esp32_neopixel_begin"></block>
+<block type="esp32_neopixel_color"></block>
+<block type="esp32_neopixel_fill"></block>
+<block type="esp32_neopixel_apagar"></block>
+</category>
+<category name="Utilidades" colour="#F39C12">
+<block type="esp32_map"></block>
+<block type="esp32_millis"></block>
+</category>
+<category name="Texto" colour="#8E44AD">
+<block type="text"><field name="TEXT">Hola ESP32</field></block>
+<block type="text_join"></block>
+</category>
+<category name="Control" colour="#FFAB19">
+<block type="controls_if"></block>
+<block type="controls_ifelse"></block>
+<block type="controls_repeat_ext">
+<value name="TIMES"><shadow type="math_number"><field name="NUM">10</field></shadow></value>
+</block>
+<block type="controls_whileUntil"></block>
+<block type="controls_for"></block>
+</category>
+<category name="Logica" colour="#2ECC71">
+<block type="logic_compare"></block>
+<block type="logic_operation"></block>
+<block type="logic_negate"></block>
+<block type="logic_boolean"></block>
+</category>
+<category name="Matematicas" colour="#5C6BC0">
+<block type="math_number"><field name="NUM">0</field></block>
+<block type="math_arithmetic"></block>
+<block type="math_random_int"></block>
+</category>
+<category name="Variables" colour="#E65100" custom="VARIABLE"></category>
+</xml>
+<script>
+// URL de tu servicio compilador en Render (debe tener instalado el core esp32:esp32)
+const COMPILER_URL = "https://arduino-nano-compiler.onrender.com";
+
+// ========== PALETA UNIFICADA DE COLORES POR CATEGORIA ==========
+const COLORES = {
+  ESP32: "#E7352C",
+  WIFI: "#0284C7",
+  BLUETOOTH: "#2980B9",
+  SALIDAS: "#E74C3C",
+  SENSORES: "#9B59B6",
+  SENSORES_AV: "#D35400",
+  PANTALLA: "#16A085",
+  UTILIDADES: "#F39C12",
+  TEXTO: "#8E44AD",
+  CONTROL: "#FFAB19",
+  LOGICA: "#2ECC71",
+  MATEMATICAS: "#5C6BC0",
+  VARIABLES: "#E65100"
+};
+
+// Pines GPIO seguros y comunes en ESP32 DevKit V1 (38/30 pines)
+const GPIO_ALL = [
+  ["GPIO 2 (LED interno)","2"],["GPIO 4","4"],["GPIO 5","5"],
+  ["GPIO 12","12"],["GPIO 13","13"],["GPIO 14","14"],["GPIO 15","15"],
+  ["GPIO 16 (RX2)","16"],["GPIO 17 (TX2)","17"],["GPIO 18","18"],["GPIO 19","19"],
+  ["GPIO 21 (SDA)","21"],["GPIO 22 (SCL)","22"],["GPIO 23","23"],
+  ["GPIO 25 (DAC1)","25"],["GPIO 26 (DAC2)","26"],["GPIO 27","27"],
+  ["GPIO 32","32"],["GPIO 33","33"],["GPIO 34 (Solo Entrada)","34"],["GPIO 35 (Solo Entrada)","35"]
+];
+
+const GPIO_OUT = [
+  ["GPIO 2 (LED interno)","2"],["GPIO 4","4"],["GPIO 5","5"],
+  ["GPIO 12","12"],["GPIO 13","13"],["GPIO 14","14"],["GPIO 15","15"],
+  ["GPIO 16","16"],["GPIO 17","17"],["GPIO 18","18"],["GPIO 19","19"],
+  ["GPIO 21","21"],["GPIO 22","22"],["GPIO 23","23"],
+  ["GPIO 25","25"],["GPIO 26","26"],["GPIO 27","27"],
+  ["GPIO 32","32"],["GPIO 33","33"]
+];
+
+// Pines ADC1 (compatibles con Wi-Fi activo; ADC2 no funciona bien cuando Wi-Fi esta encendido)
+const GPIO_ADC = [
+  ["GPIO 32 (ADC1_4)","32"],["GPIO 33 (ADC1_5)","33"],
+  ["GPIO 34 (ADC1_6)","34"],["GPIO 35 (ADC1_7)","35"],
+  ["GPIO 36 / VP (ADC1_0)","36"],["GPIO 39 / VN (ADC1_3)","39"]
+];
+
+// Pines Tactiles Capacitivos del ESP32
+const GPIO_TOUCH = [
+  ["T0 (GPIO 4)","4"],["T2 (GPIO 2)","2"],["T3 (GPIO 15)","15"],
+  ["T4 (GPIO 13)","13"],["T5 (GPIO 12)","12"],["T6 (GPIO 14)","14"],
+  ["T7 (GPIO 27)","27"],["T8 (GPIO 33)","33"],["T9 (GPIO 32)","32"]
+];
+
+// ========== BLOQUES PERSONALIZADOS ESP32 ==========
+Blockly.Blocks["esp32_setup_loop"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("ESP32");
+    this.appendStatementInput("SETUP").setCheck(null).appendField("setup");
+    this.appendStatementInput("LOOP").setCheck(null).appendField("loop");
+    this.setTooltip("Bloque principal de programa para ESP32.");
+    this.setDeletable(false);
+  }
+};
+
+Blockly.Blocks["esp32_pin_mode"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput()
+      .appendField("pinMode")
+      .appendField(new Blockly.FieldDropdown(GPIO_ALL), "PIN")
+      .appendField(new Blockly.FieldDropdown([["OUTPUT","OUTPUT"],["INPUT","INPUT"],["INPUT_PULLUP","INPUT_PULLUP"],["INPUT_PULLDOWN","INPUT_PULLDOWN"]]), "MODE");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_digital_write"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput()
+      .appendField("digitalWrite")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN")
+      .appendField(new Blockly.FieldDropdown([["HIGH","HIGH"],["LOW","LOW"]]), "STATE");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_digital_read"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput()
+      .appendField("digitalRead")
+      .appendField(new Blockly.FieldDropdown(GPIO_ALL), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_analog_write"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("PWM (analogWrite)").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.appendValueInput("VALUE").setCheck("Number").appendField("valor (0-255)");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_analog_read"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput()
+      .appendField("analogRead (0-4095)")
+      .appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_touch_read"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput()
+      .appendField("sensor tactil touchRead")
+      .appendField(new Blockly.FieldDropdown(GPIO_TOUCH), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_hall_read"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("sensor magnetico interno hallRead()");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_delay"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendValueInput("MS").setCheck("Number").appendField("delay");
+    this.appendDummyInput().appendField("ms");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_serial_begin"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput()
+      .appendField("Serial.begin")
+      .appendField(new Blockly.FieldDropdown([["115200","115200"],["9600","9600"],["57600","57600"]]), "BAUD");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_serial_print"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendValueInput("TEXT").setCheck(null).appendField("Serial.print");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_serial_println"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendValueInput("TEXT").setCheck(null).appendField("Serial.println");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_serial_available"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("hay datos Serial disponibles");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+Blockly.Blocks["esp32_serial_leer_texto"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("guardar texto Serial");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_serial_texto"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("texto Serial");
+    this.setOutput(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_serial_read_string"] = {
+  init: function() {
+    this.setColour(COLORES.ESP32);
+    this.appendDummyInput().appendField("leer texto Serial");
+    this.setOutput(true, null);
+  }
+};
+
+// ========== WI-FI ESP32 ==========
+Blockly.Blocks["esp32_wifi_connect"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput()
+      .appendField("WiFi conectar red")
+      .appendField(new Blockly.FieldTextInput("MiRedWiFi"), "SSID")
+      .appendField("clave")
+      .appendField(new Blockly.FieldTextInput("12345678"), "PASS");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_wifi_connected"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput().appendField("WiFi conectado");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+Blockly.Blocks["esp32_wifi_ip"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput().appendField("direccion IP local ESP32");
+    this.setOutput(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_wifi_rssi"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput().appendField("intensidad senal WiFi (dBm)");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_webserver_begin"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput().appendField("Servidor Web iniciar puerto 80");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_webserver_handle"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput().appendField("Servidor Web atender clientes");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_webserver_on"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendDummyInput()
+      .appendField("Cuando visiten ruta")
+      .appendField(new Blockly.FieldTextInput("/"), "PATH");
+    this.appendStatementInput("DO").setCheck(null).appendField("hacer");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_webserver_send"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendValueInput("HTML").setCheck(null).appendField("Servidor Web responder HTML");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_http_get"] = {
+  init: function() {
+    this.setColour(COLORES.WIFI);
+    this.appendValueInput("URL").setCheck(null).appendField("Peticion HTTP GET a");
+    this.setOutput(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+// ========== BLUETOOTH CLASICO NATIVO ESP32 ==========
+Blockly.Blocks["esp32_bt_begin"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendDummyInput()
+      .appendField("BluetoothSerial iniciar nombre")
+      .appendField(new Blockly.FieldTextInput("ESP32_Blockly"), "NAME");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_bt_available"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendDummyInput().appendField("hay datos Bluetooth disponibles");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+Blockly.Blocks["esp32_bt_read_string"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendDummyInput().appendField("leer texto Bluetooth");
+    this.setOutput(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_bt_print"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendValueInput("TEXT").setCheck(null).appendField("Bluetooth enviar");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_bt_println"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendValueInput("TEXT").setCheck(null).appendField("Bluetooth enviar linea");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_bt_leer_texto"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendDummyInput().appendField("guardar texto Bluetooth");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_bt_texto"] = {
+  init: function() {
+    this.setColour(COLORES.BLUETOOTH);
+    this.appendDummyInput().appendField("texto Bluetooth");
+    this.setOutput(true, null);
+  }
+};
+
+// ========== SALIDAS ==========
+Blockly.Blocks["esp32_tone"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput().appendField("tone").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.appendValueInput("FREQ").setCheck("Number").appendField("frecuencia");
+    this.appendValueInput("DUR").setCheck("Number").appendField("duracion ms");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_no_tone"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput().appendField("noTone").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_melodia"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput()
+      .appendField("tocar melodia")
+      .appendField(new Blockly.FieldDropdown([["Cumpleanos","CUMPLE"],["Victoria","VICTORIA"],["Sirena","SIRENA"]]), "TUNE")
+      .appendField("en")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_servo_attach"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput().appendField("Servo.attach").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_servo_write"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendValueInput("ANGLE").setCheck("Number").appendField("Servo.write angulo");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_servo360_write"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput()
+      .appendField("Servo 360 girar")
+      .appendField(new Blockly.FieldDropdown([["adelante","ADELANTE"],["atras","ATRAS"],["detener","DETENER"]]), "DIR");
+    this.appendValueInput("SPEED").setCheck("Number").appendField("velocidad (0-100)");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_rgb"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput().appendField("LED RGB");
+    this.appendDummyInput().appendField("R").appendField(new Blockly.FieldDropdown(GPIO_OUT), "R");
+    this.appendDummyInput().appendField("G").appendField(new Blockly.FieldDropdown(GPIO_OUT), "G");
+    this.appendDummyInput().appendField("B").appendField(new Blockly.FieldDropdown(GPIO_OUT), "B");
+    this.appendValueInput("RVAL").setCheck("Number").appendField("rojo");
+    this.appendValueInput("GVAL").setCheck("Number").appendField("verde");
+    this.appendValueInput("BVAL").setCheck("Number").appendField("azul");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_motor"] = {
+  init: function() {
+    this.setColour(COLORES.SALIDAS);
+    this.appendDummyInput()
+      .appendField("motor DC IN1")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "IN1")
+      .appendField("IN2")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "IN2");
+    this.appendDummyInput()
+      .appendField("direccion")
+      .appendField(new Blockly.FieldDropdown([["adelante","FORWARD"],["atras","BACKWARD"],["detener","STOP"]]), "DIR");
+    this.appendValueInput("SPEED").setCheck("Number").appendField("velocidad (0-255)");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+// ========== SENSORES ==========
+Blockly.Blocks["esp32_ultrasonic_read"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("ultrasonido trig").appendField(new Blockly.FieldDropdown(GPIO_OUT), "TRIG");
+    this.appendDummyInput().appendField("echo").appendField(new Blockly.FieldDropdown(GPIO_ALL), "ECHO");
+    this.setOutput(true, "Number");
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_dht_temp"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput()
+      .appendField("DHT temperatura")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN")
+      .appendField("tipo")
+      .appendField(new Blockly.FieldDropdown([["DHT11","DHT11"],["DHT22","DHT22"]]), "TYPE");
+    this.setOutput(true, "Number");
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_dht_hum"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput()
+      .appendField("DHT humedad")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN")
+      .appendField("tipo")
+      .appendField(new Blockly.FieldDropdown([["DHT11","DHT11"],["DHT22","DHT22"]]), "TYPE");
+    this.setOutput(true, "Number");
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_potentiometer"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("potenciometro (0-4095)").appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_ldr"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("sensor de luz LDR (0-4095)").appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_button"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("pulsador").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+Blockly.Blocks["esp32_joystick_x"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("joystick eje X").appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_joystick_y"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("joystick eje Y").appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_joystick_button"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES);
+    this.appendDummyInput().appendField("joystick boton").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+// ========== SENSORES AVANZADOS ==========
+Blockly.Blocks["esp32_bmp_begin"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput()
+      .appendField("Sensor BMP280 I2C (SDA 21, SCL 22)")
+      .appendField(new Blockly.FieldDropdown([["0x76","0x76"],["0x77","0x77"]]), "DIR");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_bmp_temp"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("BMP280 temperatura"); this.setOutput(true, "Number"); }
+};
+Blockly.Blocks["esp32_bmp_pressure"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("BMP280 presion (hPa)"); this.setOutput(true, "Number"); }
+};
+Blockly.Blocks["esp32_bmp_altitude"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("BMP280 altitud (m)"); this.setOutput(true, "Number"); }
+};
+
+Blockly.Blocks["esp32_mq_read"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput().appendField("sensor de gas MQ").appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_sound_read"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput().appendField("sensor de sonido").appendField(new Blockly.FieldDropdown(GPIO_ADC), "PIN");
+    this.setOutput(true, "Number");
+  }
+};
+
+Blockly.Blocks["esp32_pir_read"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput().appendField("sensor PIR movimiento").appendField(new Blockly.FieldDropdown(GPIO_ALL), "PIN");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+Blockly.Blocks["esp32_ld2410_read"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput().appendField("sensor presencia 24GHz LD2410").appendField(new Blockly.FieldDropdown(GPIO_ALL), "PIN");
+    this.setOutput(true, "Boolean");
+  }
+};
+
+Blockly.Blocks["esp32_vl53_begin"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput().appendField("Sensor distancia laser VL53L0X iniciar");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_vl53_distance"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("VL53L0X distancia (mm)"); this.setOutput(true, "Number"); }
+};
+
+Blockly.Blocks["esp32_rfid_begin"] = {
+  init: function() {
+    this.setColour(COLORES.SENSORES_AV);
+    this.appendDummyInput()
+      .appendField("RFID RC522 SS")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "SS")
+      .appendField("RST")
+      .appendField(new Blockly.FieldDropdown(GPIO_OUT), "RST");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_rfid_present"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("hay tarjeta RFID presente"); this.setOutput(true, "Boolean"); }
+};
+
+Blockly.Blocks["esp32_rfid_uid"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("UID de la tarjeta RFID"); this.setOutput(true, null); }
+};
+
+Blockly.Blocks["esp32_rfid_stop"] = {
+  init: function() { this.setColour(COLORES.SENSORES_AV); this.appendDummyInput().appendField("detener lectura RFID"); this.setPreviousStatement(true, null); this.setNextStatement(true, null); }
+};
+
+// ========== PANTALLA Y LUCES ==========
+Blockly.Blocks["esp32_lcd_begin"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("Pantalla LCD I2C (SDA 21, SCL 22)").appendField(new Blockly.FieldDropdown([["0x27","0x27"],["0x3F","0x3F"]]), "DIR");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_lcd_clear"] = {
+  init: function() { this.setColour(COLORES.PANTALLA); this.appendDummyInput().appendField("limpiar pantalla LCD"); this.setPreviousStatement(true, null); this.setNextStatement(true, null); }
+};
+
+Blockly.Blocks["esp32_lcd_print"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("LCD col").appendField(new Blockly.FieldNumber(0, 0, 15), "COL").appendField("fila").appendField(new Blockly.FieldDropdown([["1","0"],["2","1"]]), "ROW");
+    this.appendValueInput("TEXT").setCheck(null).appendField("texto");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_oled_begin"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("Pantalla OLED I2C (SDA 21, SCL 22)").appendField(new Blockly.FieldDropdown([["0x3C","0x3C"],["0x3D","0x3D"]]), "DIR");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_oled_clear"] = {
+  init: function() { this.setColour(COLORES.PANTALLA); this.appendDummyInput().appendField("limpiar pantalla OLED"); this.setPreviousStatement(true, null); this.setNextStatement(true, null); }
+};
+
+Blockly.Blocks["esp32_oled_print"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("OLED linea").appendField(new Blockly.FieldDropdown([["1","0"],["2","1"],["3","2"],["4","3"],["5","4"],["6","5"],["7","6"],["8","7"]]), "LINE");
+    this.appendValueInput("TEXT").setCheck(null).appendField("texto");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_neopixel_begin"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("Tira LEDs NeoPixel").appendField(new Blockly.FieldDropdown(GPIO_OUT), "PIN").appendField("LEDs").appendField(new Blockly.FieldNumber(8, 1, 300), "COUNT");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_neopixel_color"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("LED numero").appendField(new Blockly.FieldNumber(0, 0, 299), "INDEX");
+    this.appendValueInput("RVAL").setCheck("Number").appendField("rojo");
+    this.appendValueInput("GVAL").setCheck("Number").appendField("verde");
+    this.appendValueInput("BVAL").setCheck("Number").appendField("azul");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_neopixel_fill"] = {
+  init: function() {
+    this.setColour(COLORES.PANTALLA);
+    this.appendDummyInput().appendField("pintar toda la tira");
+    this.appendValueInput("RVAL").setCheck("Number").appendField("rojo");
+    this.appendValueInput("GVAL").setCheck("Number").appendField("verde");
+    this.appendValueInput("BVAL").setCheck("Number").appendField("azul");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+Blockly.Blocks["esp32_neopixel_apagar"] = {
+  init: function() { this.setColour(COLORES.PANTALLA); this.appendDummyInput().appendField("apagar toda la tira de LEDs"); this.setPreviousStatement(true, null); this.setNextStatement(true, null); }
+};
+
+Blockly.Blocks["esp32_map"] = {
+  init: function() {
+    this.setColour(COLORES.UTILIDADES);
+    this.appendValueInput("VAL").setCheck("Number").appendField("map valor");
+    this.appendValueInput("FROM_LOW").setCheck("Number").appendField("desde min");
+    this.appendValueInput("FROM_HIGH").setCheck("Number").appendField("max");
+    this.appendValueInput("TO_LOW").setCheck("Number").appendField("a min");
+    this.appendValueInput("TO_HIGH").setCheck("Number").appendField("max");
+    this.setOutput(true, "Number");
+    this.setInputsInline(true);
+  }
+};
+
+Blockly.Blocks["esp32_millis"] = {
+  init: function() { this.setColour(COLORES.UTILIDADES); this.appendDummyInput().appendField("tiempo transcurrido (ms)"); this.setOutput(true, "Number"); }
+};
+
+// ========== GENERADOR ESP32 ==========
+var ESP32Gen = new Blockly.Generator("ESP32");
+Blockly.ESP32 = ESP32Gen;
+ESP32Gen.forBlock = Object.create(null);
+ESP32Gen.ORDER_ATOMIC = 0;
+ESP32Gen.ORDER_NONE = 99;
+
+ESP32Gen.init = function(workspace) {
+  this.definitions_ = Object.create(null);
+  this.functionNames_ = Object.create(null);
+  this.setups_ = Object.create(null);
+  this.webRoutes_ = Object.create(null);
+  this.nameDB_ = new Blockly.Names(this.RESERVED_WORDS_ || "");
+  this.nameDB_.setVariableMap(workspace.getVariableMap());
+  this.nameDB_.populateVariables(workspace);
+  this.nameDB_.populateProcedures(workspace);
+};
+
+ESP32Gen.finish = function(code) {
+  var definitions = [];
+  for (var name in this.definitions_) definitions.push(this.definitions_[name]);
+  var routes = [];
+  for (var r in this.webRoutes_) routes.push(this.webRoutes_[r]);
+  this.definitions_ = Object.create(null);
+  this.functionNames_ = Object.create(null);
+  if (this.nameDB_) this.nameDB_.reset();
+  return definitions.join("\n") + (routes.length ? "\n" + routes.join("\n") : "") + "\n" + code;
+};
+
+ESP32Gen.scrub_ = function(block, code, opt_thisOnly) {
+  var nextBlock = block.nextConnection && block.nextConnection.targetBlock();
+  var nextCode = opt_thisOnly ? "" : this.blockToCode(nextBlock);
+  return code + nextCode;
+};
+
+ESP32Gen.forBlock["esp32_setup_loop"] = function(block, generator) {
+  var setupCode = generator.statementToCode(block, "SETUP");
+  var loopCode = generator.statementToCode(block, "LOOP");
+  var autoSetup = "";
+  for (var name in generator.setups_) autoSetup += generator.setups_[name];
+  return "void setup() {\n" + autoSetup + (setupCode || "\n") + "}\n\nvoid loop() {\n" + (loopCode || "\n") + "}\n";
+};
+
+ESP32Gen.forBlock["esp32_pin_mode"] = function(block) { return "pinMode(" + block.getFieldValue("PIN") + ", " + block.getFieldValue("MODE") + ");\n"; };
+ESP32Gen.forBlock["esp32_digital_write"] = function(block) { return "digitalWrite(" + block.getFieldValue("PIN") + ", " + block.getFieldValue("STATE") + ");\n"; };
+ESP32Gen.forBlock["esp32_digital_read"] = function(block) { return ["digitalRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_analog_write"] = function(block, generator) {
+  return "analogWrite(" + block.getFieldValue("PIN") + ", " + (generator.valueToCode(block, "VALUE", ESP32Gen.ORDER_ATOMIC) || "0") + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_analog_read"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_touch_read"] = function(block) { return ["touchRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_hall_read"] = function() { return ["hallRead()", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_delay"] = function(block, generator) { return "delay(" + (generator.valueToCode(block, "MS", ESP32Gen.ORDER_ATOMIC) || "1000") + ");\n"; };
+
+ESP32Gen.forBlock["esp32_serial_begin"] = function(block) { return "Serial.begin(" + block.getFieldValue("BAUD") + ");\n"; };
+ESP32Gen.forBlock["esp32_serial_print"] = function(block, generator) { return "Serial.print(" + (generator.valueToCode(block, "TEXT", ESP32Gen.ORDER_ATOMIC) || "\"\"") + ");\n"; };
+ESP32Gen.forBlock["esp32_serial_println"] = function(block, generator) { return "Serial.println(" + (generator.valueToCode(block, "TEXT", ESP32Gen.ORDER_ATOMIC) || "\"\"") + ");\n"; };
+ESP32Gen.forBlock["esp32_serial_available"] = function() { return ["(Serial.available() > 0)", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_serial_read_string"] = function(block, generator) {
+  generator.definitions_["func_serial_readstring"] = "String readSerial() {\n  String data = \"\";\n  while (Serial.available()) {\n    char c = Serial.read();\n    if (c == '\\n') break;\n    data += c;\n    delay(2);\n  }\n  data.trim();\n  return data;\n}";
+  return ["readSerial()", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_serial_leer_texto"] = function(block, generator) {
+  generator.definitions_["func_serial_readstring"] = "String readSerial() {\n  String data = \"\";\n  while (Serial.available()) {\n    char c = Serial.read();\n    if (c == '\\n') break;\n    data += c;\n    delay(2);\n  }\n  data.trim();\n  return data;\n}";
+  generator.definitions_["var_serialtexto"] = "String serialTexto = \"\";";
+  return "serialTexto = readSerial();\n";
+};
+
+ESP32Gen.forBlock["esp32_serial_texto"] = function(block, generator) {
+  generator.definitions_["var_serialtexto"] = "String serialTexto = \"\";";
+  return ["serialTexto", ESP32Gen.ORDER_ATOMIC];
+};
+
+// --- Generador Wi-Fi ---
+ESP32Gen.forBlock["esp32_wifi_connect"] = function(block, generator) {
+  var ssid = block.getFieldValue("SSID").replace(/"/g, '\\"');
+  var pass = block.getFieldValue("PASS").replace(/"/g, '\\"');
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  return "WiFi.begin(\"" + ssid + "\", \"" + pass + "\");\nwhile (WiFi.status() != WL_CONNECTED) {\n  delay(500);\n}\n";
+};
+
+ESP32Gen.forBlock["esp32_wifi_connected"] = function(block, generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  return ["(WiFi.status() == WL_CONNECTED)", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_wifi_ip"] = function(block, generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  return ["WiFi.localIP().toString()", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_wifi_rssi"] = function(block, generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  return ["WiFi.RSSI()", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_webserver_begin"] = function(block, generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  generator.definitions_["include_webserver"] = "#include <WebServer.h>";
+  generator.definitions_["var_webserver"] = "WebServer server(80);";
+  return "server.begin();\n";
+};
+
+ESP32Gen.forBlock["esp32_webserver_handle"] = function(block, generator) {
+  generator.definitions_["include_webserver"] = "#include <WebServer.h>";
+  generator.definitions_["var_webserver"] = "WebServer server(80);";
+  return "server.handleClient();\n";
+};
+
+ESP32Gen.forBlock["esp32_webserver_on"] = function(block, generator) {
+  var path = block.getFieldValue("PATH").replace(/"/g, '\\"');
+  var branch = generator.statementToCode(block, "DO");
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  generator.definitions_["include_webserver"] = "#include <WebServer.h>";
+  generator.definitions_["var_webserver"] = "WebServer server(80);";
+  var fnName = "handleRoute_" + path.replace(/[^a-zA-Z0-9]/g, "_");
+  generator.webRoutes_[fnName] = "void " + fnName + "() {\n" + branch + "}\n";
+  return "server.on(\"" + path + "\", " + fnName + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_webserver_send"] = function(block, generator) {
+  var html = generator.valueToCode(block, "HTML", ESP32Gen.ORDER_ATOMIC) || "\"OK\"";
+  return "server.send(200, \"text/html; charset=utf-8\", String(" + html + "));\n";
+};
+
+ESP32Gen.forBlock["esp32_http_get"] = function(block, generator) {
+  var url = generator.valueToCode(block, "URL", ESP32Gen.ORDER_ATOMIC) || "\"\"";
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  generator.definitions_["include_httpclient"] = "#include <HTTPClient.h>";
+  generator.definitions_["func_http_get"] = "String hacerHttpGet(String url) {\n  if (WiFi.status() != WL_CONNECTED) return \"Sin WiFi\";\n  HTTPClient http;\n  http.begin(url);\n  int code = http.GET();\n  String payload = (code > 0) ? http.getString() : \"Error HTTP\";\n  http.end();\n  return payload;\n}";
+  return ["hacerHttpGet(String(" + url + "))", ESP32Gen.ORDER_ATOMIC];
+};
+
+// --- Generador Bluetooth Nativo ESP32 ---
+ESP32Gen.forBlock["esp32_bt_begin"] = function(block, generator) {
+  var name = block.getFieldValue("NAME").replace(/"/g, '\\"');
+  generator.definitions_["include_bt_serial"] = "#include \"BluetoothSerial.h\"";
+  generator.definitions_["var_bt_serial"] = "BluetoothSerial SerialBT;";
+  return "SerialBT.begin(\"" + name + "\");\n";
+};
+
+ESP32Gen.forBlock["esp32_bt_available"] = function() { return ["(SerialBT.available() > 0)", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_bt_read_string"] = function(block, generator) {
+  generator.definitions_["func_bt_readstring"] = "String readBT() {\n  String data = \"\";\n  while (SerialBT.available()) {\n    char c = SerialBT.read();\n    if (c == '\\n') break;\n    data += c;\n    delay(2);\n  }\n  data.trim();\n  return data;\n}";
+  return ["readBT()", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_bt_print"] = function(block, generator) {
+  return "SerialBT.print(" + (generator.valueToCode(block, "TEXT", ESP32Gen.ORDER_ATOMIC) || "\"\"") + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_bt_println"] = function(block, generator) {
+  return "SerialBT.println(" + (generator.valueToCode(block, "TEXT", ESP32Gen.ORDER_ATOMIC) || "\"\"") + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_bt_leer_texto"] = function(block, generator) {
+  generator.definitions_["func_bt_readstring"] = "String readBT() {\n  String data = \"\";\n  while (SerialBT.available()) {\n    char c = SerialBT.read();\n    if (c == '\\n') break;\n    data += c;\n    delay(2);\n  }\n  data.trim();\n  return data;\n}";
+  generator.definitions_["var_bttexto"] = "String btTexto = \"\";";
+  return "btTexto = readBT();\n";
+};
+
+ESP32Gen.forBlock["esp32_bt_texto"] = function(block, generator) {
+  generator.definitions_["var_bttexto"] = "String btTexto = \"\";";
+  return ["btTexto", ESP32Gen.ORDER_ATOMIC];
+};
+
+// --- Generador Salidas ---
+ESP32Gen.forBlock["esp32_tone"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN");
+  var freq = generator.valueToCode(block, "FREQ", ESP32Gen.ORDER_ATOMIC) || "1000";
+  var dur = generator.valueToCode(block, "DUR", ESP32Gen.ORDER_ATOMIC) || "500";
+  return "tone(" + pin + ", " + freq + ", " + dur + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_no_tone"] = function(block) { return "noTone(" + block.getFieldValue("PIN") + ");\n"; };
+
+ESP32Gen.forBlock["esp32_melodia"] = function(block) {
+  var tune = block.getFieldValue("TUNE"), pin = block.getFieldValue("PIN"), code = "";
+  if (tune === "CUMPLE") {
+    var notas = [392,392,440,392,523,494];
+    for (var i = 0; i < notas.length; i++) code += "  tone(" + pin + ", " + notas[i] + ");\n  delay(300);\n  noTone(" + pin + ");\n  delay(50);\n";
+  } else if (tune === "VICTORIA") {
+    var notas2 = [262,294,330,349,392,440,494,523];
+    for (var j = 0; j < notas2.length; j++) code += "  tone(" + pin + ", " + notas2[j] + ");\n  delay(150);\n  noTone(" + pin + ");\n  delay(30);\n";
+  } else {
+    code += "  for (int f = 400; f <= 1000; f += 20) { tone(" + pin + ", f); delay(5); }\n";
+    code += "  for (int f = 1000; f >= 400; f -= 20) { tone(" + pin + ", f); delay(5); }\n";
+    code += "  noTone(" + pin + ");\n";
+  }
+  return code;
+};
+
+ESP32Gen.forBlock["esp32_servo_attach"] = function(block, generator) {
+  generator.definitions_["include_servo"] = "#include <ESP32Servo.h>";
+  generator.definitions_["var_servo"] = "Servo myServo;";
+  return "myServo.attach(" + block.getFieldValue("PIN") + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_servo_write"] = function(block, generator) {
+  generator.definitions_["include_servo"] = "#include <ESP32Servo.h>";
+  generator.definitions_["var_servo"] = "Servo myServo;";
+  return "myServo.write(" + (generator.valueToCode(block, "ANGLE", ESP32Gen.ORDER_ATOMIC) || "90") + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_servo360_write"] = function(block, generator) {
+  var dir = block.getFieldValue("DIR");
+  var speed = generator.valueToCode(block, "SPEED", ESP32Gen.ORDER_ATOMIC) || "0";
+  generator.definitions_["include_servo"] = "#include <ESP32Servo.h>";
+  generator.definitions_["var_servo"] = "Servo myServo;";
+  if (dir === "ADELANTE") return "myServo.write(90 + (" + speed + " * 90 / 100));\n";
+  if (dir === "ATRAS") return "myServo.write(90 - (" + speed + " * 90 / 100));\n";
+  return "myServo.write(90);\n";
+};
+
+ESP32Gen.forBlock["esp32_rgb"] = function(block, generator) {
+  var r = block.getFieldValue("R"), g = block.getFieldValue("G"), b = block.getFieldValue("B");
+  var rval = generator.valueToCode(block, "RVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  var gval = generator.valueToCode(block, "GVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  var bval = generator.valueToCode(block, "BVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  generator.setups_["rgb_r_" + r] = "  pinMode(" + r + ", OUTPUT);\n";
+  generator.setups_["rgb_g_" + g] = "  pinMode(" + g + ", OUTPUT);\n";
+  generator.setups_["rgb_b_" + b] = "  pinMode(" + b + ", OUTPUT);\n";
+  return "analogWrite(" + r + ", " + rval + ");\nanalogWrite(" + g + ", " + gval + ");\nanalogWrite(" + b + ", " + bval + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_motor"] = function(block, generator) {
+  var in1 = block.getFieldValue("IN1"), in2 = block.getFieldValue("IN2"), dir = block.getFieldValue("DIR");
+  var speed = generator.valueToCode(block, "SPEED", ESP32Gen.ORDER_ATOMIC) || "255";
+  generator.setups_["motor_in1_" + in1] = "  pinMode(" + in1 + ", OUTPUT);\n";
+  generator.setups_["motor_in2_" + in2] = "  pinMode(" + in2 + ", OUTPUT);\n";
+  if (dir === "FORWARD") return "analogWrite(" + in1 + ", " + speed + ");\nanalogWrite(" + in2 + ", 0);\n";
+  if (dir === "BACKWARD") return "analogWrite(" + in1 + ", 0);\nanalogWrite(" + in2 + ", " + speed + ");\n";
+  return "analogWrite(" + in1 + ", 0);\nanalogWrite(" + in2 + ", 0);\n";
+};
+
+// --- Generador Sensores ---
+ESP32Gen.forBlock["esp32_ultrasonic_read"] = function(block, generator) {
+  var trig = block.getFieldValue("TRIG"), echo = block.getFieldValue("ECHO");
+  generator.setups_["us_trig_" + trig] = "  pinMode(" + trig + ", OUTPUT);\n";
+  generator.setups_["us_echo_" + echo] = "  pinMode(" + echo + ", INPUT);\n";
+  generator.definitions_["func_ultrasonic"] = "long getDistance(int trigPin, int echoPin) {\n" +
+    "  digitalWrite(trigPin, LOW);\n  delayMicroseconds(2);\n  digitalWrite(trigPin, HIGH);\n  delayMicroseconds(10);\n  digitalWrite(trigPin, LOW);\n" +
+    "  long duration = pulseIn(echoPin, HIGH, 30000);\n  return duration * 0.034 / 2;\n}";
+  return ["getDistance(" + trig + ", " + echo + ")", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_dht_temp"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN"), type = block.getFieldValue("TYPE");
+  generator.definitions_["include_dht"] = "#include <DHT.h>";
+  generator.definitions_["var_dht_" + pin] = "DHT dht_" + pin + "(" + pin + ", " + type + ");";
+  generator.setups_["dht_begin_" + pin] = "  dht_" + pin + ".begin();\n";
+  return ["dht_" + pin + ".readTemperature()", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_dht_hum"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN"), type = block.getFieldValue("TYPE");
+  generator.definitions_["include_dht"] = "#include <DHT.h>";
+  generator.definitions_["var_dht_" + pin] = "DHT dht_" + pin + "(" + pin + ", " + type + ");";
+  generator.setups_["dht_begin_" + pin] = "  dht_" + pin + ".begin();\n";
+  return ["dht_" + pin + ".readHumidity()", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_potentiometer"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_ldr"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_button"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN");
+  generator.setups_["btn_" + pin] = "  pinMode(" + pin + ", INPUT_PULLUP);\n";
+  return ["(digitalRead(" + pin + ") == LOW)", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_joystick_x"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_joystick_y"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_joystick_button"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN");
+  generator.setups_["joy_btn_" + pin] = "  pinMode(" + pin + ", INPUT_PULLUP);\n";
+  return ["(digitalRead(" + pin + ") == LOW)", ESP32Gen.ORDER_ATOMIC];
+};
+
+// --- Sensores Avanzados ---
+ESP32Gen.forBlock["esp32_bmp_begin"] = function(block, generator) {
+  generator.definitions_["include_wire"] = "#include <Wire.h>";
+  generator.definitions_["include_bmp"] = "#include <Adafruit_BMP280.h>";
+  generator.definitions_["var_bmp"] = "Adafruit_BMP280 bmp;";
+  return "bmp.begin(" + block.getFieldValue("DIR") + ");\n";
+};
+ESP32Gen.forBlock["esp32_bmp_temp"] = function() { return ["bmp.readTemperature()", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_bmp_pressure"] = function() { return ["(bmp.readPressure() / 100.0)", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_bmp_altitude"] = function() { return ["bmp.readAltitude(1013.25)", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_mq_read"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_sound_read"] = function(block) { return ["analogRead(" + block.getFieldValue("PIN") + ")", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_pir_read"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN");
+  generator.setups_["pir_" + pin] = "  pinMode(" + pin + ", INPUT);\n";
+  return ["(digitalRead(" + pin + ") == HIGH)", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_ld2410_read"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN");
+  generator.setups_["ld2410_" + pin] = "  pinMode(" + pin + ", INPUT);\n";
+  return ["(digitalRead(" + pin + ") == HIGH)", ESP32Gen.ORDER_ATOMIC];
+};
+
+ESP32Gen.forBlock["esp32_vl53_begin"] = function(block, generator) {
+  generator.definitions_["include_wire"] = "#include <Wire.h>";
+  generator.definitions_["include_vl53"] = "#include \"Adafruit_VL53L0X.h\"";
+  generator.definitions_["var_vl53"] = "Adafruit_VL53L0X vl53 = Adafruit_VL53L0X();";
+  generator.definitions_["func_vl53_read"] = "int leerVL53() {\n  VL53L0X_RangingMeasurementData_t medida;\n  vl53.rangingTest(&medida, false);\n  if (medida.RangeStatus != 4) return medida.RangeMilliMeter;\n  return -1;\n}";
+  return "vl53.begin();\n";
+};
+ESP32Gen.forBlock["esp32_vl53_distance"] = function() { return ["leerVL53()", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["esp32_rfid_begin"] = function(block, generator) {
+  var ss = block.getFieldValue("SS"), rst = block.getFieldValue("RST");
+  generator.definitions_["include_spi"] = "#include <SPI.h>";
+  generator.definitions_["include_rfid"] = "#include <MFRC522.h>";
+  generator.definitions_["var_rfid"] = "MFRC522 rfid(" + ss + ", " + rst + ");";
+  generator.setups_["rfid_begin"] = "  SPI.begin();\n  rfid.PCD_Init();\n";
+  return "";
+};
+ESP32Gen.forBlock["esp32_rfid_present"] = function() { return ["(rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial())", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_rfid_uid"] = function(block, generator) {
+  generator.definitions_["func_rfid_uid"] = "String leerUID() {\n  String uid = \"\";\n  for (byte i = 0; i < rfid.uid.size; i++) {\n    if (rfid.uid.uidByte[i] < 0x10) uid += \"0\";\n    uid += String(rfid.uid.uidByte[i], HEX);\n    if (i < rfid.uid.size - 1) uid += \" \";\n  }\n  uid.toUpperCase();\n  return uid;\n}";
+  return ["leerUID()", ESP32Gen.ORDER_ATOMIC];
+};
+ESP32Gen.forBlock["esp32_rfid_stop"] = function() { return "rfid.PICC_HaltA();\n  rfid.PCD_StopCrypto1();\n"; };
+
+// --- Pantallas y Luces ---
+ESP32Gen.forBlock["esp32_lcd_begin"] = function(block, generator) {
+  var dir = block.getFieldValue("DIR");
+  generator.definitions_["include_wire"] = "#include <Wire.h>";
+  generator.definitions_["include_lcd"] = "#include <LiquidCrystal_I2C.h>";
+  generator.definitions_["var_lcd"] = "LiquidCrystal_I2C lcd(" + dir + ", 16, 2);";
+  return "lcd.init();\n  lcd.backlight();\n";
+};
+ESP32Gen.forBlock["esp32_lcd_clear"] = function() { return "lcd.clear();\n"; };
+ESP32Gen.forBlock["esp32_lcd_print"] = function(block, generator) {
+  var col = block.getFieldValue("COL"), row = block.getFieldValue("ROW");
+  var text = generator.valueToCode(block, "TEXT", ESP32Gen.ORDER_ATOMIC) || "\"\"";
+  return "lcd.setCursor(" + col + ", " + row + ");\n  lcd.print(" + text + ");\n";
+};
+
+ESP32Gen.forBlock["esp32_oled_begin"] = function(block, generator) {
+  var dir = block.getFieldValue("DIR");
+  generator.definitions_["include_wire"] = "#include <Wire.h>";
+  generator.definitions_["include_gfx"] = "#include <Adafruit_GFX.h>";
+  generator.definitions_["include_oled"] = "#include <Adafruit_SSD1306.h>";
+  generator.definitions_["var_oled"] = "Adafruit_SSD1306 oled(128, 64, &Wire, -1);";
+  return "oled.begin(SSD1306_SWITCHCAPVCC, " + dir + ");\n  oled.clearDisplay();\n  oled.setTextSize(1);\n  oled.setTextColor(SSD1306_WHITE);\n  oled.display();\n";
+};
+ESP32Gen.forBlock["esp32_oled_clear"] = function() { return "oled.clearDisplay();\n  oled.display();\n"; };
+ESP32Gen.forBlock["esp32_oled_print"] = function(block, generator) {
+  var line = block.getFieldValue("LINE");
+  var text = generator.valueToCode(block, "TEXT", ESP32Gen.ORDER_ATOMIC) || "\"\"";
+  return "oled.setCursor(0, " + (line * 8) + ");\n  oled.print(" + text + ");\n  oled.display();\n";
+};
+
+ESP32Gen.forBlock["esp32_neopixel_begin"] = function(block, generator) {
+  var pin = block.getFieldValue("PIN"), count = block.getFieldValue("COUNT");
+  generator.definitions_["include_neopixel"] = "#include <Adafruit_NeoPixel.h>";
+  generator.definitions_["var_strip"] = "Adafruit_NeoPixel strip(" + count + ", " + pin + ", NEO_GRB + NEO_KHZ800);";
+  return "strip.begin();\n  strip.show();\n";
+};
+ESP32Gen.forBlock["esp32_neopixel_color"] = function(block, generator) {
+  var index = block.getFieldValue("INDEX");
+  var r = generator.valueToCode(block, "RVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  var g = generator.valueToCode(block, "GVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  var b = generator.valueToCode(block, "BVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  return "strip.setPixelColor(" + index + ", strip.Color(" + r + ", " + g + ", " + b + "));\n  strip.show();\n";
+};
+ESP32Gen.forBlock["esp32_neopixel_fill"] = function(block, generator) {
+  var r = generator.valueToCode(block, "RVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  var g = generator.valueToCode(block, "GVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  var b = generator.valueToCode(block, "BVAL", ESP32Gen.ORDER_ATOMIC) || "0";
+  return "strip.fill(strip.Color(" + r + ", " + g + ", " + b + "));\n  strip.show();\n";
+};
+ESP32Gen.forBlock["esp32_neopixel_apagar"] = function() { return "strip.clear();\n  strip.show();\n"; };
+
+// --- Utilidades y Nativos ---
+ESP32Gen.forBlock["esp32_map"] = function(block, generator) {
+  var val = generator.valueToCode(block, "VAL", ESP32Gen.ORDER_NONE) || "0";
+  var fl = generator.valueToCode(block, "FROM_LOW", ESP32Gen.ORDER_NONE) || "0";
+  var fh = generator.valueToCode(block, "FROM_HIGH", ESP32Gen.ORDER_NONE) || "4095";
+  var tl = generator.valueToCode(block, "TO_LOW", ESP32Gen.ORDER_NONE) || "0";
+  var th = generator.valueToCode(block, "TO_HIGH", ESP32Gen.ORDER_NONE) || "255";
+  return ["map(" + val + ", " + fl + ", " + fh + ", " + tl + ", " + th + ")", ESP32Gen.ORDER_ATOMIC];
+};
+ESP32Gen.forBlock["esp32_millis"] = function() { return ["millis()", ESP32Gen.ORDER_ATOMIC]; };
+
+ESP32Gen.forBlock["math_number"] = function(block) { return [String(Number(block.getFieldValue("NUM"))), ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["math_arithmetic"] = function(block, generator) {
+  var OPS = { "ADD": ["+", 4], "MINUS": ["-", 4], "MULTIPLY": ["*", 3], "DIVIDE": ["/", 3], "POWER": ["^", 99] };
+  var t = OPS[block.getFieldValue("OP")];
+  var a = generator.valueToCode(block, "A", t[1]) || "0", b = generator.valueToCode(block, "B", t[1]) || "0";
+  return [a + " " + t[0] + " " + b, t[1]];
+};
+ESP32Gen.forBlock["math_random_int"] = function(block, generator) {
+  var a = generator.valueToCode(block, "FROM", ESP32Gen.ORDER_NONE) || "0", b = generator.valueToCode(block, "TO", ESP32Gen.ORDER_NONE) || "0";
+  return ["random(" + a + ", " + b + " + 1)", ESP32Gen.ORDER_ATOMIC];
+};
+ESP32Gen.quote_ = function(string) {
+  return '"' + string.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
+};
+ESP32Gen.forBlock["text"] = function(block) { return [ESP32Gen.quote_(block.getFieldValue("TEXT")), ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["text_join"] = function(block, generator) {
+  var n = 0, parts = [];
+  while (block.getInput("ADD" + n)) {
+    var part = generator.valueToCode(block, "ADD" + n, ESP32Gen.ORDER_NONE);
+    if (part) parts.push("String(" + part + ")");
+    n++;
+  }
+  return [parts.length ? parts.join(" + ") : "\"\"", ESP32Gen.ORDER_ATOMIC];
+};
+ESP32Gen.forBlock["logic_compare"] = function(block, generator) {
+  var OPS = {"EQ":"==","NEQ":"!=","LT":"<","LTE":"<=","GT":">","GTE":">="};
+  var a = generator.valueToCode(block, "A", 6) || "0", b = generator.valueToCode(block, "B", 6) || "0";
+  return [a + " " + OPS[block.getFieldValue("OP")] + " " + b, 6];
+};
+ESP32Gen.forBlock["logic_operation"] = function(block, generator) {
+  var op = (block.getFieldValue("OP") == "AND") ? "&&" : "||", order = (op == "&&") ? 11 : 12;
+  var a = generator.valueToCode(block, "A", order) || "false", b = generator.valueToCode(block, "B", order) || "false";
+  return [a + " " + op + " " + b, order];
+};
+ESP32Gen.forBlock["logic_negate"] = function(block, generator) { return ["!" + (generator.valueToCode(block, "BOOL", 2) || "false"), 2]; };
+ESP32Gen.forBlock["logic_boolean"] = function(block) { return [(block.getFieldValue("BOOL") == "TRUE") ? "true" : "false", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["controls_if"] = function(block, generator) {
+  var n = 0, code = "";
+  do {
+    var condCode = generator.valueToCode(block, "IF" + n, ESP32Gen.ORDER_NONE) || "false";
+    var branchCode = generator.statementToCode(block, "DO" + n);
+    code += (n == 0 ? "" : "else ") + "if (" + condCode + ") {\n" + branchCode + "}";
+    n++;
+  } while (block.getInput("IF" + n));
+  if (block.getInput("ELSE")) code += " else {\n" + generator.statementToCode(block, "ELSE") + "}";
+  return code + "\n";
+};
+ESP32Gen.forBlock["controls_ifelse"] = ESP32Gen.forBlock["controls_if"];
+ESP32Gen.forBlock["controls_repeat_ext"] = function(block, generator) {
+  var repeats = generator.valueToCode(block, "TIMES", 4) || "0";
+  return "for (int i = 0; i < " + repeats + "; i++) {\n" + generator.statementToCode(block, "DO") + "}\n";
+};
+ESP32Gen.forBlock["controls_whileUntil"] = function(block, generator) {
+  var arg = generator.valueToCode(block, "BOOL", ESP32Gen.ORDER_NONE) || "false";
+  if (block.getFieldValue("MODE") == "UNTIL") arg = "!" + arg;
+  return "while (" + arg + ") {\n" + generator.statementToCode(block, "DO") + "}\n";
+};
+ESP32Gen.forBlock["controls_for"] = function(block, generator) {
+  var v = generator.nameDB_.getName(block.getFieldValue("VAR"), "VARIABLE");
+  var from = generator.valueToCode(block, "FROM", 14) || "0", to = generator.valueToCode(block, "TO", 14) || "0";
+  return "for (int " + v + " = " + from + "; " + v + " <= " + to + "; " + v + "++) {\n" + generator.statementToCode(block, "DO") + "}\n";
+};
+ESP32Gen.forBlock["variables_get"] = function(block, generator) {
+  var v = generator.nameDB_.getName(block.getFieldValue("VAR"), "VARIABLE");
+  if (!generator.definitions_["var_decl_" + v]) generator.definitions_["var_decl_" + v] = "unsigned long " + v + " = 0;";
+  return [v, ESP32Gen.ORDER_ATOMIC];
+};
+ESP32Gen.forBlock["variables_set"] = function(block, generator) {
+  var val = generator.valueToCode(block, "VALUE", 14) || "0";
+  var v = generator.nameDB_.getName(block.getFieldValue("VAR"), "VARIABLE");
+  if (!generator.definitions_["var_decl_" + v]) generator.definitions_["var_decl_" + v] = "unsigned long " + v + " = 0;";
+  return v + " = " + val + ";\n";
+};
+
+// ========== EJEMPLOS PRE-CARGADOS ESP32 ==========
+var EJEMPLOS = {
+  blink: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_digital_write\" id=\"dw1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"d1\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value><next><block type=\"esp32_digital_write\" id=\"dw2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_delay\" id=\"d2\"><value name=\"MS\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1000</field></block></value></block></next></block></next></block></next></block></statement></block></xml>",
+  semaforo: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"p1\"><field name=\"PIN\">25</field><field name=\"MODE\">OUTPUT</field><next><block type=\"esp32_pin_mode\" id=\"p2\"><field name=\"PIN\">26</field><field name=\"MODE\">OUTPUT</field><next><block type=\"esp32_pin_mode\" id=\"p3\"><field name=\"PIN\">27</field><field name=\"MODE\">OUTPUT</field></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_digital_write\" id=\"r1\"><field name=\"PIN\">27</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"dr1\"><value name=\"MS\"><block type=\"math_number\" id=\"nr1\"><field name=\"NUM\">3000</field></block></value><next><block type=\"esp32_digital_write\" id=\"r2\"><field name=\"PIN\">27</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_digital_write\" id=\"a1\"><field name=\"PIN\">26</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"da1\"><value name=\"MS\"><block type=\"math_number\" id=\"na1\"><field name=\"NUM\">1000</field></block></value><next><block type=\"esp32_digital_write\" id=\"a2\"><field name=\"PIN\">26</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_digital_write\" id=\"v1\"><field name=\"PIN\">25</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"dv1\"><value name=\"MS\"><block type=\"math_number\" id=\"nv1\"><field name=\"NUM\">3000</field></block></value><next><block type=\"esp32_digital_write\" id=\"v2\"><field name=\"PIN\">25</field><field name=\"STATE\">LOW</field></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block></statement></block></xml>",
+  servo: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_servo_attach\" id=\"sa1\"><field name=\"PIN\">13</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_servo_write\" id=\"sw1\"><value name=\"ANGLE\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">0</field></block></value><next><block type=\"esp32_delay\" id=\"d1\"><value name=\"MS\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1000</field></block></value><next><block type=\"esp32_servo_write\" id=\"sw2\"><value name=\"ANGLE\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">90</field></block></value><next><block type=\"esp32_delay\" id=\"d2\"><value name=\"MS\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">1000</field></block></value><next><block type=\"esp32_servo_write\" id=\"sw3\"><value name=\"ANGLE\"><block type=\"math_number\" id=\"n5\"><field name=\"NUM\">180</field></block></value><next><block type=\"esp32_delay\" id=\"d3\"><value name=\"MS\"><block type=\"math_number\" id=\"n6\"><field name=\"NUM\">1000</field></block></value></block></next></block></next></block></next></block></next></block></next></block></statement></block></xml>",
+  ultrasonido: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_servo_attach\" id=\"sa1\"><field name=\"PIN\">13</field><next><block type=\"esp32_serial_begin\" id=\"sb1\"><field name=\"BAUD\">115200</field></block></next></block></statement><statement name=\"LOOP\"><block type=\"variables_set\" id=\"vs1\"><field name=\"VAR\">distancia</field><value name=\"VALUE\"><block type=\"esp32_ultrasonic_read\" id=\"ur1\"><field name=\"TRIG\">5</field><field name=\"ECHO\">18</field></block></value><next><block type=\"esp32_serial_println\" id=\"sp1\"><value name=\"TEXT\"><block type=\"variables_get\" id=\"vg1\"><field name=\"VAR\">distancia</field></block></value><next><block type=\"controls_ifelse\" id=\"ci1\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc1\"><field name=\"OP\">LT</field><value name=\"A\"><block type=\"variables_get\" id=\"vg2\"><field name=\"VAR\">distancia</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"mn1\"><field name=\"NUM\">20</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_servo_write\" id=\"sw1\"><value name=\"ANGLE\"><block type=\"math_number\" id=\"mn2\"><field name=\"NUM\">90</field></block></value></block></statement><statement name=\"ELSE\"><block type=\"esp32_servo_write\" id=\"sw2\"><value name=\"ANGLE\"><block type=\"math_number\" id=\"mn3\"><field name=\"NUM\">0</field></block></value></block></statement><next><block type=\"esp32_delay\" id=\"dl1\"><value name=\"MS\"><block type=\"math_number\" id=\"mn4\"><field name=\"NUM\">500</field></block></value></block></next></block></next></block></next></block></statement></block></xml>",
+  serial_led: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm_sled\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field><next><block type=\"esp32_serial_begin\" id=\"sb_sled\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_serial_println\" id=\"sp_intro\"><value name=\"TEXT\"><block type=\"text\" id=\"t_intro\"><field name=\"TEXT\">Envia '1' para encender o '0' para apagar el LED GPIO 2.</field></block></value></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"controls_if\" id=\"ci_souter\"><value name=\"IF0\"><block type=\"esp32_serial_available\" id=\"sav1\"></block></value><statement name=\"DO0\"><block type=\"esp32_serial_leer_texto\" id=\"slt1\"><next><block type=\"controls_ifelse\" id=\"ci_scmd\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc_s1\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"esp32_serial_texto\" id=\"stx1\"></block></value><value name=\"B\"><block type=\"text\" id=\"tx_1\"><field name=\"TEXT\">1</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw_s1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_serial_println\" id=\"sp_on\"><value name=\"TEXT\"><block type=\"text\" id=\"tx_on\"><field name=\"TEXT\">LED encendido</field></block></value></block></next></block></statement><statement name=\"ELSE\"><block type=\"controls_if\" id=\"ci_s0\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc_s0\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"esp32_serial_texto\" id=\"stx0\"></block></value><value name=\"B\"><block type=\"text\" id=\"tx_0\"><field name=\"TEXT\">0</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw_s0\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_serial_println\" id=\"sp_off\"><value name=\"TEXT\"><block type=\"text\" id=\"tx_off\"><field name=\"TEXT\">LED apagado</field></block></value></block></next></block></statement></block></statement></block></next></block></statement></block></statement></block></xml>",
+  wifi_conectar: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb1\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_wifi_connect\" id=\"wc1\"><field name=\"SSID\">MiRedWiFi</field><field name=\"PASS\">12345678</field><next><block type=\"esp32_serial_print\" id=\"sp1\"><value name=\"TEXT\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Conectado! IP: </field></block></value><next><block type=\"esp32_serial_println\" id=\"sp2\"><value name=\"TEXT\"><block type=\"esp32_wifi_ip\" id=\"wip1\"></block></value></block></next></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_serial_print\" id=\"sp3\"><value name=\"TEXT\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\">Senal WiFi: </field></block></value><next><block type=\"esp32_serial_println\" id=\"sp4\"><value name=\"TEXT\"><block type=\"esp32_wifi_rssi\" id=\"wr1\"></block></value><next><block type=\"esp32_delay\" id=\"dl1\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">3000</field></block></value></block></next></block></next></block></statement></block></xml>",
+  wifi_web_led: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field><next><block type=\"esp32_serial_begin\" id=\"sb1\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_wifi_connect\" id=\"wc1\"><field name=\"SSID\">MiRedWiFi</field><field name=\"PASS\">12345678</field><next><block type=\"esp32_serial_println\" id=\"sp1\"><value name=\"TEXT\"><block type=\"esp32_wifi_ip\" id=\"wip1\"></block></value><next><block type=\"esp32_webserver_on\" id=\"r_root\"><field name=\"PATH\">/</field><statement name=\"DO\"><block type=\"esp32_webserver_send\" id=\"ws1\"><value name=\"HTML\"><block type=\"text\" id=\"th1\"><field name=\"TEXT\">&lt;h1&gt;ESP32 Web&lt;/h1&gt;&lt;a href='/on'&gt;Encender&lt;/a&gt; | &lt;a href='/off'&gt;Apagar&lt;/a&gt;</field></block></value></block></statement><next><block type=\"esp32_webserver_on\" id=\"r_on\"><field name=\"PATH\">/on</field><statement name=\"DO\"><block type=\"esp32_digital_write\" id=\"dw1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_webserver_send\" id=\"ws2\"><value name=\"HTML\"><block type=\"text\" id=\"th2\"><field name=\"TEXT\">LED Encendido &lt;a href='/'&gt;Volver&lt;/a&gt;</field></block></value></block></next></block></statement><next><block type=\"esp32_webserver_on\" id=\"r_off\"><field name=\"PATH\">/off</field><statement name=\"DO\"><block type=\"esp32_digital_write\" id=\"dw2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_webserver_send\" id=\"ws3\"><value name=\"HTML\"><block type=\"text\" id=\"th3\"><field name=\"TEXT\">LED Apagado &lt;a href='/'&gt;Volver&lt;/a&gt;</field></block></value></block></next></block></statement><next><block type=\"esp32_webserver_begin\" id=\"wb1\"></block></next></block></next></block></next></block></next></block></next></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_webserver_handle\" id=\"wh1\"></block></statement></block></xml>",
+  bt_esp32_led: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_bt_begin\" id=\"btb1\"><field name=\"NAME\">ESP32_Blockly</field><next><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></next></block></statement><statement name=\"LOOP\"><block type=\"controls_if\" id=\"ci_outer\"><value name=\"IF0\"><block type=\"esp32_bt_available\" id=\"btav1\"></block></value><statement name=\"DO0\"><block type=\"esp32_bt_leer_texto\" id=\"btlt1\"><next><block type=\"controls_if\" id=\"ci_on\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc1\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"esp32_bt_texto\" id=\"btt1\"></block></value><value name=\"B\"><block type=\"text\" id=\"tx1\"><field name=\"TEXT\">encender</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_bt_println\" id=\"btp1\"><value name=\"TEXT\"><block type=\"text\" id=\"tx2\"><field name=\"TEXT\">LED encendido</field></block></value></block></next></block></statement><next><block type=\"controls_if\" id=\"ci_off\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc2\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"esp32_bt_texto\" id=\"btt2\"></block></value><value name=\"B\"><block type=\"text\" id=\"tx3\"><field name=\"TEXT\">apagar</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_bt_println\" id=\"btp2\"><value name=\"TEXT\"><block type=\"text\" id=\"tx4\"><field name=\"TEXT\">LED apagado</field></block></value></block></next></block></statement></block></next></block></next></block></statement></block></statement></block></xml>",
+  meteo: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb1\"><field name=\"BAUD\">115200</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_serial_print\" id=\"sp1\"><value name=\"TEXT\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Temp: </field></block></value><next><block type=\"esp32_serial_print\" id=\"sp2\"><value name=\"TEXT\"><block type=\"esp32_dht_temp\" id=\"dt1\"><field name=\"PIN\">4</field><field name=\"TYPE\">DHT11</field></block></value><next><block type=\"esp32_serial_println\" id=\"sp3\"><value name=\"TEXT\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\"> C</field></block></value><next><block type=\"esp32_serial_print\" id=\"sp4\"><value name=\"TEXT\"><block type=\"text\" id=\"t3\"><field name=\"TEXT\">Humedad: </field></block></value><next><block type=\"esp32_serial_print\" id=\"sp5\"><value name=\"TEXT\"><block type=\"esp32_dht_hum\" id=\"dh1\"><field name=\"PIN\">4</field><field name=\"TYPE\">DHT11</field></block></value><next><block type=\"esp32_serial_println\" id=\"sp6\"><value name=\"TEXT\"><block type=\"text\" id=\"t4\"><field name=\"TEXT\"> %</field></block></value><next><block type=\"esp32_delay\" id=\"dl1\"><value name=\"MS\"><block type=\"math_number\" id=\"mn1\"><field name=\"NUM\">2000</field></block></value></block></next></block></next></block></next></block></next></block></next></block></next></block></statement></block></xml>",
+  parpadeo_millis: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"controls_if\" id=\"ci_principal\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc1\"><field name=\"OP\">GTE</field><value name=\"A\"><block type=\"math_arithmetic\" id=\"resta1\"><field name=\"OP\">MINUS</field><value name=\"A\"><block type=\"esp32_millis\" id=\"mil1\"></block></value><value name=\"B\"><block type=\"variables_get\" id=\"vg_ult1\"><field name=\"VAR\">ultimo</field></block></value></block></value><value name=\"B\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value></block></value><statement name=\"DO0\"><block type=\"variables_set\" id=\"vs_ult\"><field name=\"VAR\">ultimo</field><value name=\"VALUE\"><block type=\"esp32_millis\" id=\"mil2\"></block></value><next><block type=\"controls_ifelse\" id=\"ci_estado\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc2\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"variables_get\" id=\"vg_est1\"><field name=\"VAR\">estado</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw_off\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"variables_set\" id=\"vs_est0\"><field name=\"VAR\">estado</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">0</field></block></value></block></next></block></statement><statement name=\"ELSE\"><block type=\"esp32_digital_write\" id=\"dw_on\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"variables_set\" id=\"vs_est1\"><field name=\"VAR\">estado</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">1</field></block></value></block></next></block></statement></block></next></block></statement></block></statement></block></xml>"
+};
+
+function cargarEjemplo(tipo) {
+  try {
+    var xmlText = EJEMPLOS[tipo];
+    if (!xmlText) { showStatus("Ejemplo no encontrado: " + tipo, "err"); return; }
+    var xmlDom = Blockly.utils.xml.textToDom(xmlText);
+    workspace.clear();
+    Blockly.Xml.domToWorkspace(xmlDom, workspace);
+    generarCodigo();
+    showStatus("Ejemplo cargado: " + tipo, "info");
+  } catch (err) {
+    showStatus("Error cargando ejemplo: " + err.message, "err");
+  }
+}
+
+// ========== GUARDAR / CARGAR ==========
+function guardarProyecto() {
+  try {
+    var xml = Blockly.Xml.workspaceToDom(workspace);
+    var xmlText = Blockly.Xml.domToText(xml);
+    var blob = new Blob([xmlText], {type: "application/json"});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "proyecto_esp32.json";
+    a.click();
+    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    showStatus("Proyecto guardado.", "ok");
+  } catch (err) { showStatus("Error al guardar: " + err.message, "err"); }
+}
+
+function cargarProyecto(input) {
+  var file = input.files[0];
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function(e) {
+    try {
+      var xmlDom = Blockly.utils.xml.textToDom(e.target.result);
+      workspace.clear();
+      Blockly.Xml.domToWorkspace(xmlDom, workspace);
+      generarCodigo();
+      showStatus("Proyecto cargado.", "ok");
+    } catch (err) { showStatus("Error al cargar: " + err.message, "err"); }
+  };
+  reader.readAsText(file);
+  input.value = "";
+}
+
+// ========== GENERAR / DESCARGAR / SUBIR A ESP32 (esptool-js WEB SERIAL) ==========
+function generarCodigo() {
+  try {
+    var code = ESP32Gen.workspaceToCode(workspace);
+    document.getElementById("codeArea").value = code;
+    showStatus("Codigo ESP32 generado correctamente.", "info");
+    return code;
+  } catch (e) {
+    document.getElementById("codeArea").value = "ERROR: " + e.message;
+    showStatus("Error al generar codigo.", "err");
+    return null;
+  }
+}
+
+function descargarCodigo() {
+  var code = document.getElementById("codeArea").value;
+  if (!code || code.startsWith("ERROR")) {
+    showStatus("Primero genera el codigo.", "err");
+    return;
+  }
+  var blob = new Blob([code], {type: "text/plain"});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = "sketch_esp32.ino";
+  a.click();
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+  showStatus("Archivo .ino descargado.", "ok");
+}
+
+function base64ToBinaryString(b64) {
+  return atob(b64);
+}
+
+async function subirAESP32() {
+  if (!("serial" in navigator)) {
+    showStatus("Tu navegador no soporta Web Serial API. Usa Chrome o Edge en HTTPS.", "err");
+    return;
+  }
+  if (typeof esptooljs === "undefined") {
+    showStatus("No se cargo la libreria esptool-js. Revisa tu conexion a internet.", "err");
+    return;
+  }
+
+  var code = generarCodigo();
+  if (!code) return;
+
+  var targetParts = document.getElementById("espTarget").value.split("|");
+  var fqbn = targetParts[0];
+  var baudRate = parseInt(targetParts[1], 10);
+
+  if (serialPort && serialKeepReading) {
+    await detenerMonitor();
+  }
+
+  var btn = document.getElementById("btnSubir");
+  var originalText = btn.innerHTML;
+  btn.disabled = true;
+
+  var device = null;
+  var transport = null;
+
+  try {
+    btn.innerHTML = '<span class="spinner"></span>Compilando...';
+    showStatus("Compilando codigo ESP32 en Render (" + fqbn + ")...", "info");
+
+    var response = await fetch(COMPILER_URL + "/compile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code, fqbn: fqbn })
+    });
+    var data = await response.json();
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || "Error al compilar el sketch ESP32.");
+    }
+
+    // Construir lista de archivos binarios a flashear:
+    // Soporta tanto { files: [{ address, data }] } (bootloader + partitions + app)
+    // como { bin: "<base64>" } (app en 0x10000)
+    var fileArray = [];
+    if (Array.isArray(data.files) && data.files.length > 0) {
+      for (var i = 0; i < data.files.length; i++) {
+        fileArray.push({
+          address: Number(data.files[i].address),
+          data: base64ToBinaryString(data.files[i].data)
+        });
+      }
+    } else if (data.bin) {
+      fileArray.push({
+        address: 0x10000,
+        data: base64ToBinaryString(data.bin)
+      });
+    } else {
+      throw new Error("El servidor no devolvio los binarios (.bin) del ESP32. Verifica que el backend soporte ESP32.");
+    }
+
+    btn.innerHTML = '<span class="spinner"></span>Puerto USB...';
+    showStatus("Selecciona el puerto USB (CP210x / CH340) de tu ESP32...", "info");
+    device = await navigator.serial.requestPort();
+    transport = new esptooljs.Transport(device, true);
+
+    var espLoaderTerminal = {
+      clean: function() {},
+      writeLine: function(line) { console.log("[ESP32]", line); },
+      write: function(str) { console.log("[ESP32]", str); }
+    };
+
+    btn.innerHTML = '<span class="spinner"></span>Conectando...';
+    showStatus("Conectando con el bootloader del ESP32 (si no conecta, manten presionado BOOT)...", "info");
+
+    var esploader = new esptooljs.ESPLoader({
+      transport: transport,
+      baudrate: baudRate,
+      terminal: espLoaderTerminal
+    });
+
+    await esploader.main();
+
+    btn.innerHTML = '<span class="spinner"></span>Subiendo 0%';
+    showStatus("Flasheando ESP32 a " + baudRate + " baud...", "info");
+
+    await esploader.writeFlash({
+      fileArray: fileArray,
+      flashSize: "keep",
+      flashMode: "keep",
+      flashFreq: "keep",
+      eraseAll: false,
+      compress: true,
+      reportProgress: function(fileIndex, written, total) {
+        var pct = Math.min(100, Math.round((written / total) * 100));
+        btn.innerHTML = '<span class="spinner"></span>Subiendo ' + pct + '%';
+      }
+    });
+
+    await esploader.hardReset();
+    showStatus("¡Listo! Programa subido al ESP32 correctamente.", "ok");
+  } catch (err) {
+    showStatus("Error al subir a ESP32: " + err.message, "err");
+  } finally {
+    try { if (transport) await transport.disconnect(); } catch (_e) {}
+    btn.disabled = false;
+    btn.innerHTML = originalText;
+  }
+}
+
+function showStatus(msg, type) {
+  var el = document.getElementById("statusArea");
+  el.textContent = msg;
+  el.className = "";
+  if (type === "ok") el.classList.add("status-ok");
+  else if (type === "err") el.classList.add("status-err");
+  else el.classList.add("status-info");
+}
+
+// ========== MONITOR SERIAL CON WEB SERIAL API ==========
+var serialPort = null;
+var serialReader = null;
+var serialKeepReading = false;
+var serialLines = [];
+var maxSerialLines = 500;
+
+async function iniciarMonitor() {
+  if (!("serial" in navigator)) {
+    showStatus("Tu navegador no soporta Web Serial API. Usa Chrome o Edge en HTTPS.", "err");
+    return;
+  }
+  if (serialPort && serialKeepReading) {
+    showStatus("El monitor ya esta activo.", "info");
+    return;
+  }
+  var baud = parseInt(document.getElementById("serialBaud").value, 10);
+  try {
+    serialPort = await navigator.serial.requestPort();
+    await serialPort.open({ baudRate: baud });
+    serialKeepReading = true;
+    document.getElementById("serialStatus").classList.add("active");
+    showStatus("Monitor serial conectado a " + baud + " baud.", "ok");
+    leerPuertoSerial();
+  } catch (err) {
+    showStatus("No se pudo abrir el puerto serial: " + err.message, "err");
+  }
+}
+
+async function enviarSerial() {
+  var input = document.getElementById("serialInput");
+  var texto = input.value;
+  if (!serialPort || !serialPort.writable || !serialKeepReading) {
+    showStatus("Primero inicia el Monitor Serial para enviar datos.", "err");
+    return;
+  }
+  if (!texto) return;
+
+  var ending = document.getElementById("serialLineEnding").value
+    .replace("\\r", "\r")
+    .replace("\\n", "\n");
+  var writer = serialPort.writable.getWriter();
+  try {
+    var encoder = new TextEncoder();
+    await writer.write(encoder.encode(texto + ending));
+    agregarLineaSerial("-> " + texto);
+    input.value = "";
+  } catch (err) {
+    showStatus("Error al enviar por Serial: " + err.message, "err");
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+async function leerPuertoSerial() {
+  var decoder = new TextDecoder();
+  var buffer = "";
+  while (serialPort && serialPort.readable && serialKeepReading) {
+    serialReader = serialPort.readable.getReader();
+    try {
+      while (serialKeepReading) {
+        var { value, done } = await serialReader.read();
+        if (done) break;
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+          var partes = buffer.split("\n");
+          buffer = partes.pop();
+          for (var i = 0; i < partes.length; i++) {
+            agregarLineaSerial(partes[i].replace(/\r$/, ""));
+          }
+        }
+      }
+    } catch (err) {
+      if (serialKeepReading) {
+        agregarLineaSerial("[Error de lectura: " + err.message + "]");
+      }
+    } finally {
+      serialReader.releaseLock();
+      serialReader = null;
+    }
+  }
+}
+
+async function detenerMonitor() {
+  serialKeepReading = false;
+  try {
+    if (serialReader) {
+      await serialReader.cancel();
+    }
+    if (serialPort) {
+      await serialPort.close();
+      serialPort = null;
+    }
+    document.getElementById("serialStatus").classList.remove("active");
+    showStatus("Monitor serial detenido.", "info");
+  } catch (err) {
+    showStatus("Error al detener monitor: " + err.message, "err");
+  }
+}
+
+function limpiarMonitor() {
+  serialLines = [];
+  document.getElementById("serialOutput").textContent = "";
+}
+
+function agregarLineaSerial(texto) {
+  var output = document.getElementById("serialOutput");
+  var timestamp = new Date().toLocaleTimeString("es-ES", {hour12: false});
+  serialLines.push("[" + timestamp + "] " + texto);
+  if (serialLines.length > maxSerialLines) {
+    serialLines = serialLines.slice(serialLines.length - maxSerialLines);
+  }
+  output.textContent = serialLines.join("\n");
+  output.scrollTop = output.scrollHeight;
+}
+
+// ========== TEMA Y WORKSPACE ==========
+var arduinoTheme = Blockly.Theme.defineTheme("esp32Theme", {
+  base: Blockly.Themes.Classic,
+  blockStyles: {
+    logic_blocks: { colourPrimary: COLORES.LOGICA },
+    loop_blocks: { colourPrimary: COLORES.CONTROL },
+    math_blocks: { colourPrimary: COLORES.MATEMATICAS },
+    text_blocks: { colourPrimary: COLORES.TEXTO },
+    variable_blocks: { colourPrimary: COLORES.VARIABLES }
+  }
+});
+
+var workspace = Blockly.inject("blocklyDiv", {
+  toolbox: document.getElementById("toolbox"),
+  theme: arduinoTheme,
+  trashcan: true,
+  zoom: { controls: true, wheel: true, startScale: 1.0, maxScale: 3, minScale: 0.3, scaleSpeed: 1.2 },
+  grid: { spacing: 20, length: 3, colour: "#ccc", snap: true }
+});
+
+["controls_if", "controls_ifelse"].forEach(function(type) {
+  var origInit = Blockly.Blocks[type].init;
+  Blockly.Blocks[type].init = function() {
+    origInit.call(this);
+    this.setColour(COLORES.CONTROL);
+  };
+});
+
+var liveCodeTimer = null;
+workspace.addChangeListener(function(event) {
+  if (workspace.isDragging && workspace.isDragging()) return;
+  if (Blockly.Events.isUiEvent && Blockly.Events.isUiEvent(event)) return;
+  if (event.type === Blockly.Events.UI) return;
+  clearTimeout(liveCodeTimer);
+  liveCodeTimer = setTimeout(function() {
+    try {
+      document.getElementById("codeArea").value = ESP32Gen.workspaceToCode(workspace);
+    } catch (e) {}
+  }, 300);
+});
+</script>
+</body>
+</html>
