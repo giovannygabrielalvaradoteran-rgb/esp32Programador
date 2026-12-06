@@ -82,6 +82,9 @@ input[type="file"]{display:none;}
 <button class="btn-ejemplo" onclick="cargarEjemplo('parpadeo_millis')">Parpadeo sin esperar</button>
 <button class="btn-ejemplo" onclick="cargarEjemplo('funciones')">Funciones</button>
 <button class="btn-ejemplo" onclick="cargarEjemplo('funciones_tipos')">Funciones con tipos</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('variables_tipos')">Variables con tipos</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('espnow_emisor')">ESP-NOW emisor</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('espnow_receptor')">ESP-NOW receptor</button>
 </div>
 <div id="blocklyDiv"></div>
 <div class="controls">
@@ -169,6 +172,17 @@ input[type="file"]{display:none;}
 <block type="esp32_bt_print"></block>
 <block type="esp32_bt_println"></block>
 </category>
+<category name="ESP-NOW" colour="#0097A7">
+<block type="esp32_espnow_init"></block>
+<block type="esp32_espnow_listo"></block>
+<block type="esp32_espnow_mi_mac"></block>
+<block type="esp32_espnow_enviar"></block>
+<block type="esp32_espnow_broadcast"></block>
+<block type="esp32_espnow_recibir"></block>
+<block type="esp32_espnow_mensaje"></block>
+<block type="esp32_espnow_numero"></block>
+<block type="esp32_espnow_mac"></block>
+</category>
 <category name="Salidas" colour="#E74C3C">
 <block type="esp32_tone"></block>
 <block type="esp32_no_tone"></block>
@@ -248,7 +262,8 @@ input[type="file"]{display:none;}
 </category>
 <category name="Variables" colour="#E65100" custom="VARIABLE"></category>
 <category name="Funciones" colour="#6D4C41" custom="PROCEDURE"></category>
-<category name="Tipos de funcion" colour="#6D4C41">
+<category name="Tipos" colour="#6D4C41">
+<block type="esp32_var_tipo"></block>
 <block type="esp32_func_tipo_param"></block>
 <block type="esp32_func_tipo_retorno"></block>
 </category>
@@ -272,7 +287,8 @@ const COLORES = {
   LOGICA: "#2ECC71",
   MATEMATICAS: "#5C6BC0",
   VARIABLES: "#E65100",
-  FUNCIONES: "#6D4C41"
+  FUNCIONES: "#6D4C41",
+  ESPNOW: "#0097A7"
 };
 
 // Pines GPIO seguros y comunes en ESP32 DevKit V1 (38/30 pines)
@@ -1020,10 +1036,22 @@ ESP32Gen.init = function(workspace) {
   this.functionsDone_ = Object.create(null);
   this.funcParams_ = null;
   this.funcRetType_ = null;
+  this.varTypes_ = Object.create(null);
+  this.varBusy_ = Object.create(null);
+  this.varDeclared_ = Object.create(null);
+  this.workspaceRef_ = workspace;
   this.nameDB_ = new Blockly.Names(this.RESERVED_WORDS_ || "");
   this.nameDB_.setVariableMap(workspace.getVariableMap());
   this.nameDB_.populateVariables(workspace);
   this.nameDB_.populateProcedures(workspace);
+  // Tipos de variable indicados con el bloque "la variable ... es de tipo ..."
+  var decl = workspace.getBlocksByType("esp32_var_tipo", false);
+  for (var di = 0; di < decl.length; di++) {
+    var activo = typeof decl[di].isEnabled === "function" ? decl[di].isEnabled() : !decl[di].disabled;
+    if (!activo) continue;
+    var dn = this.nameDB_.getName(decl[di].getFieldValue("VAR"), "VARIABLE");
+    this.varDeclared_[dn] = decl[di].getFieldValue("TIPO") || "ENTERO";
+  }
 };
 
 ESP32Gen.finish = function(code) {
@@ -1042,6 +1070,10 @@ ESP32Gen.finish = function(code) {
   this.functionsDone_ = Object.create(null);
   this.funcParams_ = null;
   this.funcRetType_ = null;
+  this.varTypes_ = Object.create(null);
+  this.varBusy_ = Object.create(null);
+  this.varDeclared_ = Object.create(null);
+  this.workspaceRef_ = null;
   if (this.nameDB_) this.nameDB_.reset();
   // Orden: prototipos de funciones propias, includes/globales, funciones propias, rutas web, setup/loop
   var out = (protos.length ? protos.join("\n") + "\n\n" : "") + definitions.join("\n");
@@ -1482,13 +1514,16 @@ ESP32Gen.forBlock["controls_for"] = function(block, generator) {
 };
 ESP32Gen.forBlock["variables_get"] = function(block, generator) {
   var v = generator.nameDB_.getName(block.getFieldValue("VAR"), "VARIABLE");
-  if (!(generator.funcParams_ && generator.funcParams_[v]) && !generator.definitions_["var_decl_" + v]) generator.definitions_["var_decl_" + v] = "unsigned long " + v + " = 0;";
+  generator.declararVariable_(v);
   return [v, ESP32Gen.ORDER_ATOMIC];
 };
 ESP32Gen.forBlock["variables_set"] = function(block, generator) {
-  var val = generator.valueToCode(block, "VALUE", 14) || "0";
   var v = generator.nameDB_.getName(block.getFieldValue("VAR"), "VARIABLE");
-  if (!(generator.funcParams_ && generator.funcParams_[v]) && !generator.definitions_["var_decl_" + v]) generator.definitions_["var_decl_" + v] = "unsigned long " + v + " = 0;";
+  var tipo = generator.tipoVariable_(v);
+  var val = generator.valueToCode(block, "VALUE", 14) || TIPO_INIT_VAR[tipo] || "0";
+  // Una variable de texto acepta tambien numeros: se convierten a texto
+  if (tipo === "TEXTO" && tipoExpr_(block.getInputTargetBlock("VALUE"), generator) !== "TEXTO") val = "String(" + val + ")";
+  generator.declararVariable_(v);
   return v + " = " + val + ";\n";
 };
 
@@ -1627,6 +1662,283 @@ function llamadaFuncionPropia_(block, generator) {
 ESP32Gen.forBlock["procedures_callnoreturn"] = function(block, generator) { return llamadaFuncionPropia_(block, generator) + ";\n"; };
 ESP32Gen.forBlock["procedures_callreturn"] = function(block, generator) { return [llamadaFuncionPropia_(block, generator), ESP32Gen.ORDER_ATOMIC]; };
 
+// ========== VARIABLES CON TIPO ==========
+// Sin bloque de tipo, el tipo se deduce de lo que se le asigna (texto, decimal, verdadero/falso);
+// si no se puede deducir queda como antes: entero sin signo (unsigned long).
+var TIPO_VAR_C = { ULONG: "unsigned long", ENTERO: "long", DECIMAL: "float", TEXTO: "String", BOOL: "bool" };
+var TIPO_INIT_VAR = { ULONG: "0", ENTERO: "0", DECIMAL: "0", TEXTO: "\"\"", BOOL: "false" };
+
+Blockly.Blocks["esp32_var_tipo"] = {
+  init: function() {
+    this.setColour(COLORES.VARIABLES);
+    this.appendDummyInput()
+      .appendField("la variable")
+      .appendField(new Blockly.FieldVariable("variable"), "VAR")
+      .appendField("es de tipo")
+      .appendField(new Blockly.FieldDropdown(TIPOS_FUNCION), "TIPO");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Indica el tipo de una variable. Sin este bloque el tipo se deduce de lo que le asignas; 'numero entero' admite negativos.");
+  }
+};
+ESP32Gen.forBlock["esp32_var_tipo"] = function() { return ""; };
+
+var TIPOS_EXPR = {
+  text: "TEXTO", text_join: "TEXTO", esp32_serial_texto: "TEXTO", esp32_serial_read_string: "TEXTO",
+  esp32_bt_texto: "TEXTO", esp32_bt_read_string: "TEXTO", esp32_wifi_ip: "TEXTO", esp32_http_get: "TEXTO",
+  esp32_espnow_mensaje: "TEXTO", esp32_espnow_mac: "TEXTO", esp32_espnow_mi_mac: "TEXTO",
+  logic_boolean: "BOOL", logic_compare: "BOOL", logic_operation: "BOOL", logic_negate: "BOOL",
+  esp32_serial_available: "BOOL", esp32_bt_available: "BOOL", esp32_wifi_connected: "BOOL", esp32_espnow_listo: "BOOL",
+  esp32_dht_temp: "DECIMAL", esp32_dht_hum: "DECIMAL", esp32_bmp_temp: "DECIMAL", esp32_bmp_pressure: "DECIMAL",
+  esp32_bmp_altitude: "DECIMAL", esp32_espnow_numero: "DECIMAL"
+};
+
+// Tipo de una expresion: "TEXTO" | "BOOL" | "DECIMAL" | "NUM" | null (no se sabe)
+function tipoExpr_(b, generator) {
+  if (!b) return null;
+  if (TIPOS_EXPR[b.type]) return TIPOS_EXPR[b.type];
+  if (b.type === "math_number") return Number.isInteger(Number(b.getFieldValue("NUM"))) ? "NUM" : "DECIMAL";
+  if (b.type === "math_random_int") return "NUM";
+  if (b.type === "math_arithmetic") {
+    var ta = tipoExpr_(b.getInputTargetBlock("A"), generator);
+    var tb = tipoExpr_(b.getInputTargetBlock("B"), generator);
+    if (ta === "TEXTO" || tb === "TEXTO") return null;
+    if (ta === "DECIMAL" || tb === "DECIMAL") return "DECIMAL";
+    return (ta || tb) ? "NUM" : null;
+  }
+  if (b.type === "variables_get") {
+    var t = generator.tipoVariable_(generator.nameDB_.getName(b.getFieldValue("VAR"), "VARIABLE"));
+    return t === "ULONG" || t === "ENTERO" ? "NUM" : t;
+  }
+  if (b.type === "procedures_callreturn") {
+    var def = buscarDefinicion_(b);
+    if (!def) return null;
+    var r = tiposDeFuncion_(def, generator).ret;
+    return r === "ENTERO" ? "NUM" : r;
+  }
+  return null;
+}
+
+ESP32Gen.tipoVariable_ = function(v) {
+  if (this.varTypes_[v]) return this.varTypes_[v];
+  if (this.varDeclared_[v]) return (this.varTypes_[v] = this.varDeclared_[v]);
+  if (this.varBusy_[v]) return "ULONG";
+  this.varBusy_[v] = true;
+  var vistos = {};
+  var sets = this.workspaceRef_ ? this.workspaceRef_.getBlocksByType("variables_set", false) : [];
+  for (var i = 0; i < sets.length; i++) {
+    if (!bloqueActivo_(sets[i])) continue;
+    if (this.nameDB_.getName(sets[i].getFieldValue("VAR"), "VARIABLE") !== v) continue;
+    var t = tipoExpr_(sets[i].getInputTargetBlock("VALUE"), this);
+    if (t) vistos[t] = true;
+  }
+  var res = vistos.TEXTO ? "TEXTO" : vistos.DECIMAL ? "DECIMAL" : vistos.NUM ? "ULONG" : vistos.BOOL ? "BOOL" : "ULONG";
+  this.varBusy_[v] = false;
+  this.varTypes_[v] = res;
+  return res;
+};
+
+ESP32Gen.declararVariable_ = function(v) {
+  if (this.funcParams_ && this.funcParams_[v]) return;
+  var key = "var_decl_" + v;
+  if (this.definitions_[key]) return;
+  var tipo = this.tipoVariable_(v);
+  this.definitions_[key] = TIPO_VAR_C[tipo] + " " + v + " = " + TIPO_INIT_VAR[tipo] + ";";
+};
+
+// ========== ESP-NOW ==========
+var ESPNOW_RUNTIME = [
+  '#define ESPNOW_COLA 8',
+  '#define ESPNOW_MAX 250',
+  'struct EspNowMsg { char mac[18]; char dato[ESPNOW_MAX + 1]; };',
+  'EspNowMsg espnowCola[ESPNOW_COLA];',
+  'int espnowInicio = 0;',
+  'int espnowTotal = 0;',
+  'portMUX_TYPE espnowMux = portMUX_INITIALIZER_UNLOCKED;',
+  'bool espnowListo = false;',
+  'String espnowMensaje = "";',
+  'String espnowMac = "";',
+  '',
+  '// Guarda el mensaje recibido en una cola (se procesa luego en loop)',
+  'void espnowGuardar(const uint8_t *mac, const uint8_t *data, int len) {',
+  '  if (len < 0) len = 0;',
+  '  if (len > ESPNOW_MAX) len = ESPNOW_MAX;',
+  '  portENTER_CRITICAL(&espnowMux);',
+  '  if (espnowTotal < ESPNOW_COLA) {',
+  '    int i = (espnowInicio + espnowTotal) % ESPNOW_COLA;',
+  '    snprintf(espnowCola[i].mac, sizeof(espnowCola[i].mac), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);',
+  '    memcpy(espnowCola[i].dato, data, len);',
+  '    espnowCola[i].dato[len] = 0;',
+  '    espnowTotal++;',
+  '  }',
+  '  portEXIT_CRITICAL(&espnowMux);',
+  '}',
+  '',
+  '#if ESP_ARDUINO_VERSION_MAJOR >= 3',
+  'void espnowCb(const esp_now_recv_info_t *info, const uint8_t *data, int len) { espnowGuardar(info->src_addr, data, len); }',
+  '#else',
+  'void espnowCb(const uint8_t *mac, const uint8_t *data, int len) { espnowGuardar(mac, data, len); }',
+  '#endif',
+  '',
+  '// Saca un mensaje de la cola y lo deja en espnowMensaje / espnowMac',
+  'bool espnowTomar() {',
+  '  char mac[18];',
+  '  char dato[ESPNOW_MAX + 1];',
+  '  bool hay = false;',
+  '  portENTER_CRITICAL(&espnowMux);',
+  '  if (espnowTotal > 0) {',
+  '    memcpy(mac, espnowCola[espnowInicio].mac, sizeof(mac));',
+  '    memcpy(dato, espnowCola[espnowInicio].dato, sizeof(dato));',
+  '    espnowInicio = (espnowInicio + 1) % ESPNOW_COLA;',
+  '    espnowTotal--;',
+  '    hay = true;',
+  '  }',
+  '  portEXIT_CRITICAL(&espnowMux);',
+  '  if (hay) {',
+  '    espnowMac = String(mac);',
+  '    espnowMensaje = String(dato);',
+  '  }',
+  '  return hay;',
+  '}',
+  '',
+  'bool espnowEnviar(const char *macTexto, String dato) {',
+  '  unsigned int m[6];',
+  '  uint8_t mac[6];',
+  '  if (!espnowListo) return false;',
+  '  if (sscanf(macTexto, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6) return false;',
+  '  for (int i = 0; i < 6; i++) mac[i] = (uint8_t)m[i];',
+  '  if (!esp_now_is_peer_exist(mac)) {',
+  '    esp_now_peer_info_t peer;',
+  '    memset(&peer, 0, sizeof(peer));',
+  '    memcpy(peer.peer_addr, mac, 6);',
+  '    peer.channel = 0;',
+  '    peer.encrypt = false;',
+  '    if (esp_now_add_peer(&peer) != ESP_OK) return false;',
+  '  }',
+  '  size_t n = dato.length();',
+  '  if (n > ESPNOW_MAX) n = ESPNOW_MAX;',
+  '  return esp_now_send(mac, (const uint8_t *)dato.c_str(), n) == ESP_OK;',
+  '}'
+].join("\n");
+
+function espnowBase_(generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  generator.definitions_["include_espnow"] = "#include <esp_now.h>\n#include <esp_wifi.h>";
+  generator.definitions_["espnow_runtime"] = ESPNOW_RUNTIME;
+}
+function macLimpia_(txt) { return String(txt || "").toUpperCase().replace(/[^0-9A-F:]/g, ""); }
+
+Blockly.Blocks["esp32_espnow_init"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput()
+      .appendField("ESP-NOW iniciar en canal WiFi")
+      .appendField(new Blockly.FieldNumber(1, 1, 13, 1), "CANAL");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Prepara ESP-NOW. Todas las placas que se comuniquen deben usar el mismo canal. No lo uses a la vez con WiFi conectar a un router (el canal lo manda el router).");
+  }
+};
+Blockly.Blocks["esp32_espnow_listo"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput().appendField("ESP-NOW iniciado correctamente");
+    this.setOutput(true, null);
+    this.setTooltip("Verdadero si ESP-NOW arranco bien.");
+  }
+};
+Blockly.Blocks["esp32_espnow_mi_mac"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput().appendField("mi direccion MAC");
+    this.setOutput(true, null);
+    this.setTooltip("Direccion MAC de esta placa (texto). Imprimela por el monitor serial y usala como destino en la otra placa.");
+  }
+};
+Blockly.Blocks["esp32_espnow_enviar"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendValueInput("DATO")
+      .appendField("ESP-NOW enviar a MAC")
+      .appendField(new Blockly.FieldTextInput("AA:BB:CC:DD:EE:FF"), "MAC")
+      .appendField("dato");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+    this.setTooltip("Envia un texto o numero (hasta 250 caracteres) a la placa con esa MAC.");
+  }
+};
+Blockly.Blocks["esp32_espnow_broadcast"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendValueInput("DATO").appendField("ESP-NOW enviar a todos, dato");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setInputsInline(true);
+    this.setTooltip("Envia el dato a todas las placas cercanas (en el mismo canal).");
+  }
+};
+Blockly.Blocks["esp32_espnow_recibir"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput().appendField("por cada mensaje ESP-NOW recibido");
+    this.appendStatementInput("DO").appendField("hacer");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Ponlo dentro de repetir/loop. Ejecuta los bloques una vez por cada mensaje recibido.");
+  }
+};
+Blockly.Blocks["esp32_espnow_mensaje"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput().appendField("mensaje recibido (texto)");
+    this.setOutput(true, null);
+    this.setTooltip("Texto del mensaje. Usalo dentro de 'por cada mensaje ESP-NOW recibido'.");
+  }
+};
+Blockly.Blocks["esp32_espnow_numero"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput().appendField("mensaje recibido como numero");
+    this.setOutput(true, null);
+    this.setTooltip("El mensaje convertido a numero decimal (0 si no es un numero).");
+  }
+};
+Blockly.Blocks["esp32_espnow_mac"] = {
+  init: function() {
+    this.setColour(COLORES.ESPNOW);
+    this.appendDummyInput().appendField("MAC de quien envio el mensaje");
+    this.setOutput(true, null);
+    this.setTooltip("Direccion MAC (texto) de la placa que envio el mensaje.");
+  }
+};
+
+ESP32Gen.forBlock["esp32_espnow_init"] = function(block, generator) {
+  espnowBase_(generator);
+  var canal = Math.max(1, Math.min(13, parseInt(block.getFieldValue("CANAL"), 10) || 1));
+  return "WiFi.mode(WIFI_STA);\nWiFi.disconnect();\nesp_wifi_set_channel(" + canal + ", WIFI_SECOND_CHAN_NONE);\n" +
+    "espnowListo = (esp_now_init() == ESP_OK);\nif (espnowListo) esp_now_register_recv_cb(espnowCb);\n";
+};
+ESP32Gen.forBlock["esp32_espnow_listo"] = function(block, generator) { espnowBase_(generator); return ["espnowListo", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_espnow_mi_mac"] = function(block, generator) { espnowBase_(generator); return ["WiFi.macAddress()", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_espnow_enviar"] = function(block, generator) {
+  espnowBase_(generator);
+  var dato = generator.valueToCode(block, "DATO", ESP32Gen.ORDER_NONE) || "\"\"";
+  return "espnowEnviar(\"" + macLimpia_(block.getFieldValue("MAC")) + "\", String(" + dato + "));\n";
+};
+ESP32Gen.forBlock["esp32_espnow_broadcast"] = function(block, generator) {
+  espnowBase_(generator);
+  var dato = generator.valueToCode(block, "DATO", ESP32Gen.ORDER_NONE) || "\"\"";
+  return "espnowEnviar(\"FF:FF:FF:FF:FF:FF\", String(" + dato + "));\n";
+};
+ESP32Gen.forBlock["esp32_espnow_recibir"] = function(block, generator) {
+  espnowBase_(generator);
+  return "while (espnowTomar()) {\n" + generator.statementToCode(block, "DO") + "}\n";
+};
+ESP32Gen.forBlock["esp32_espnow_mensaje"] = function(block, generator) { espnowBase_(generator); return ["espnowMensaje", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_espnow_numero"] = function(block, generator) { espnowBase_(generator); return ["espnowMensaje.toFloat()", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_espnow_mac"] = function(block, generator) { espnowBase_(generator); return ["espnowMac", ESP32Gen.ORDER_ATOMIC]; };
+
 // ========== EJEMPLOS PRE-CARGADOS ESP32 ==========
 var EJEMPLOS = {
   blink: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_digital_write\" id=\"dw1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"d1\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value><next><block type=\"esp32_digital_write\" id=\"dw2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_delay\" id=\"d2\"><value name=\"MS\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1000</field></block></value></block></next></block></next></block></next></block></statement></block></xml>",
@@ -1640,6 +1952,9 @@ var EJEMPLOS = {
   meteo: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb1\"><field name=\"BAUD\">115200</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_serial_print\" id=\"sp1\"><value name=\"TEXT\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Temp: </field></block></value><next><block type=\"esp32_serial_print\" id=\"sp2\"><value name=\"TEXT\"><block type=\"esp32_dht_temp\" id=\"dt1\"><field name=\"PIN\">4</field><field name=\"TYPE\">DHT11</field></block></value><next><block type=\"esp32_serial_println\" id=\"sp3\"><value name=\"TEXT\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\"> C</field></block></value><next><block type=\"esp32_serial_print\" id=\"sp4\"><value name=\"TEXT\"><block type=\"text\" id=\"t3\"><field name=\"TEXT\">Humedad: </field></block></value><next><block type=\"esp32_serial_print\" id=\"sp5\"><value name=\"TEXT\"><block type=\"esp32_dht_hum\" id=\"dh1\"><field name=\"PIN\">4</field><field name=\"TYPE\">DHT11</field></block></value><next><block type=\"esp32_serial_println\" id=\"sp6\"><value name=\"TEXT\"><block type=\"text\" id=\"t4\"><field name=\"TEXT\"> %</field></block></value><next><block type=\"esp32_delay\" id=\"dl1\"><value name=\"MS\"><block type=\"math_number\" id=\"mn1\"><field name=\"NUM\">2000</field></block></value></block></next></block></next></block></next></block></next></block></next></block></next></block></statement></block></xml>",
   funciones: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><variables><variable id=\"fv1\">veces</variable></variables><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"procedures_callnoreturn\" id=\"c1\"><mutation name=\"parpadear\"><arg name=\"veces\"></arg></mutation><value name=\"ARG0\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">3</field></block></value><next><block type=\"esp32_delay\" id=\"d3\"><value name=\"MS\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">2000</field></block></value></block></next></block></statement></block><block type=\"procedures_defnoreturn\" id=\"def1\" x=\"20\" y=\"280\"><mutation><arg name=\"veces\" varid=\"fv1\"></arg></mutation><field name=\"NAME\">parpadear</field><statement name=\"STACK\"><block type=\"controls_repeat_ext\" id=\"rp1\"><value name=\"TIMES\"><block type=\"variables_get\" id=\"vg1\"><field name=\"VAR\" id=\"fv1\">veces</field></block></value><statement name=\"DO\"><block type=\"esp32_digital_write\" id=\"w1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"e1\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">200</field></block></value><next><block type=\"esp32_digital_write\" id=\"w2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_delay\" id=\"e2\"><value name=\"MS\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">200</field></block></value></block></next></block></next></block></next></block></statement></block></statement></block></xml>",
   funciones_tipos: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><variables><variable id=\"t1\">a</variable><variable id=\"t2\">b</variable><variable id=\"t3\">nombre</variable></variables><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"procedures_callreturn\" id=\"c1\"><mutation name=\"promedio\"><arg name=\"a\"></arg><arg name=\"b\"></arg></mutation><value name=\"ARG0\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">2.5</field></block></value><value name=\"ARG1\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">4</field></block></value></block></value><next><block type=\"esp32_serial_println\" id=\"p2\"><value name=\"TEXT\"><block type=\"procedures_callreturn\" id=\"c2\"><mutation name=\"saludar\"><arg name=\"nombre\"></arg></mutation><value name=\"ARG0\"><block type=\"text\" id=\"tx1\"><field name=\"TEXT\">Ana</field></block></value></block></value><next><block type=\"esp32_delay\" id=\"dl\"><value name=\"MS\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">2000</field></block></value></block></next></block></next></block></statement></block><block type=\"procedures_defreturn\" id=\"d1\" x=\"20\" y=\"300\"><mutation><arg name=\"a\" varid=\"t1\"></arg><arg name=\"b\" varid=\"t2\"></arg></mutation><field name=\"NAME\">promedio</field><statement name=\"STACK\"><block type=\"esp32_func_tipo_param\" id=\"ta\"><field name=\"VAR\" id=\"t1\">a</field><field name=\"TIPO\">DECIMAL</field><next><block type=\"esp32_func_tipo_param\" id=\"tb\"><field name=\"VAR\" id=\"t2\">b</field><field name=\"TIPO\">DECIMAL</field><next><block type=\"esp32_func_tipo_retorno\" id=\"tr\"><field name=\"TIPO\">DECIMAL</field></block></next></block></next></block></statement><value name=\"RETURN\"><block type=\"math_arithmetic\" id=\"m1\"><field name=\"OP\">DIVIDE</field><value name=\"A\"><block type=\"math_arithmetic\" id=\"m2\"><field name=\"OP\">ADD</field><value name=\"A\"><block type=\"variables_get\" id=\"g1\"><field name=\"VAR\" id=\"t1\">a</field></block></value><value name=\"B\"><block type=\"variables_get\" id=\"g2\"><field name=\"VAR\" id=\"t2\">b</field></block></value></block></value><value name=\"B\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">2</field></block></value></block></value></block><block type=\"procedures_defreturn\" id=\"d2\" x=\"20\" y=\"520\"><mutation><arg name=\"nombre\" varid=\"t3\"></arg></mutation><field name=\"NAME\">saludar</field><statement name=\"STACK\"><block type=\"esp32_func_tipo_param\" id=\"tn\"><field name=\"VAR\" id=\"t3\">nombre</field><field name=\"TIPO\">TEXTO</field><next><block type=\"esp32_func_tipo_retorno\" id=\"tr2\"><field name=\"TIPO\">TEXTO</field></block></next></block></statement><value name=\"RETURN\"><block type=\"text_join\" id=\"j1\"><mutation items=\"2\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"tx2\"><field name=\"TEXT\">Hola </field></block></value><value name=\"ADD1\"><block type=\"variables_get\" id=\"g3\"><field name=\"VAR\" id=\"t3\">nombre</field></block></value></block></value></block></xml>",
+  variables_tipos: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><variables><variable id=\"v1\">nombre</variable><variable id=\"v2\">temp</variable><variable id=\"v3\">activo</variable></variables><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_var_tipo\" id=\"vt\"><field name=\"VAR\" id=\"v2\">temp</field><field name=\"TIPO\">DECIMAL</field></block></next></block></statement><statement name=\"LOOP\"><block type=\"variables_set\" id=\"s1\"><field name=\"VAR\" id=\"v1\">nombre</field><value name=\"VALUE\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Ana</field></block></value><next><block type=\"variables_set\" id=\"s2\"><field name=\"VAR\" id=\"v2\">temp</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">25.5</field></block></value><next><block type=\"variables_set\" id=\"s3\"><field name=\"VAR\" id=\"v3\">activo</field><value name=\"VALUE\"><block type=\"logic_compare\" id=\"lc\"><field name=\"OP\">GT</field><value name=\"A\"><block type=\"variables_get\" id=\"g1\"><field name=\"VAR\" id=\"v2\">temp</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">20</field></block></value></block></value><next><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"text_join\" id=\"j1\"><mutation items=\"2\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\">Hola </field></block></value><value name=\"ADD1\"><block type=\"variables_get\" id=\"g2\"><field name=\"VAR\" id=\"v1\">nombre</field></block></value></block></value><next><block type=\"esp32_serial_println\" id=\"p2\"><value name=\"TEXT\"><block type=\"variables_get\" id=\"g3\"><field name=\"VAR\" id=\"v2\">temp</field></block></value><next><block type=\"esp32_serial_println\" id=\"p3\"><value name=\"TEXT\"><block type=\"variables_get\" id=\"g4\"><field name=\"VAR\" id=\"v3\">activo</field></block></value><next><block type=\"esp32_delay\" id=\"d\"><value name=\"MS\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">2000</field></block></value></block></next></block></next></block></next></block></next></block></next></block></next></block></statement></block></xml>",
+  espnow_emisor: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_espnow_init\" id=\"ei\"><field name=\"CANAL\">1</field><next><block type=\"esp32_serial_println\" id=\"p0\"><value name=\"TEXT\"><block type=\"esp32_espnow_mi_mac\" id=\"mm\"></block></value></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_espnow_broadcast\" id=\"eb\"><value name=\"DATO\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Hola desde el emisor</field></block></value><next><block type=\"esp32_delay\" id=\"d\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value></block></next></block></statement></block></xml>",
+  espnow_receptor: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_espnow_init\" id=\"ei\"><field name=\"CANAL\">1</field><next><block type=\"esp32_serial_println\" id=\"p0\"><value name=\"TEXT\"><block type=\"esp32_espnow_mi_mac\" id=\"mm\"></block></value></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_espnow_recibir\" id=\"er\"><statement name=\"DO\"><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"text_join\" id=\"j1\"><mutation items=\"4\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">De </field></block></value><value name=\"ADD1\"><block type=\"esp32_espnow_mac\" id=\"em\"></block></value><value name=\"ADD2\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\">: </field></block></value><value name=\"ADD3\"><block type=\"esp32_espnow_mensaje\" id=\"emj\"></block></value></block></value></block></statement></block></statement></block></xml>",
   parpadeo_millis: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"controls_if\" id=\"ci_principal\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc1\"><field name=\"OP\">GTE</field><value name=\"A\"><block type=\"math_arithmetic\" id=\"resta1\"><field name=\"OP\">MINUS</field><value name=\"A\"><block type=\"esp32_millis\" id=\"mil1\"></block></value><value name=\"B\"><block type=\"variables_get\" id=\"vg_ult1\"><field name=\"VAR\">ultimo</field></block></value></block></value><value name=\"B\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value></block></value><statement name=\"DO0\"><block type=\"variables_set\" id=\"vs_ult\"><field name=\"VAR\">ultimo</field><value name=\"VALUE\"><block type=\"esp32_millis\" id=\"mil2\"></block></value><next><block type=\"controls_ifelse\" id=\"ci_estado\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc2\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"variables_get\" id=\"vg_est1\"><field name=\"VAR\">estado</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw_off\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"variables_set\" id=\"vs_est0\"><field name=\"VAR\">estado</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">0</field></block></value></block></next></block></statement><statement name=\"ELSE\"><block type=\"esp32_digital_write\" id=\"dw_on\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"variables_set\" id=\"vs_est1\"><field name=\"VAR\">estado</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">1</field></block></value></block></next></block></statement></block></next></block></statement></block></statement></block></xml>"
 };
 
