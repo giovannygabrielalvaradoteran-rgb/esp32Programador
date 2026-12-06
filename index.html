@@ -93,6 +93,7 @@ input[type="file"]{display:none;}
 </select>
 <button class="btn-subir" id="btnSubir" onclick="subirAESP32()">Subir a ESP32</button>
 <span class="hint">Web Serial · Chrome/Edge</span>
+<span class="hint" id="agentBadge" title="Agente local de compilación"></span>
 </div>
 <div id="statusArea"></div>
 <textarea id="codeArea" placeholder="El codigo ESP32 (C++ Arduino) aparecera aqui..."></textarea>
@@ -1557,6 +1558,82 @@ function base64ToBinaryString(b64) {
   return atob(b64);
 }
 
+var AGENT_URL = "http://127.0.0.1:8765";
+
+function esperar(ms) { return new Promise(function(done) { setTimeout(done, ms); }); }
+
+async function sondearAgente() {
+  var ctrl = new AbortController();
+  var to = setTimeout(function() { ctrl.abort(); }, 2000);
+  try {
+    var r = await fetch(AGENT_URL + "/status", { signal: ctrl.signal });
+    clearTimeout(to);
+    if (!r.ok) return null;
+    var j = await r.json();
+    return (j && j.agent === "esp32-blockly-agent") ? j : null;
+  } catch (_e) {
+    clearTimeout(to);
+    return null;
+  }
+}
+
+function actualizarBadgeAgente(st) {
+  var el = document.getElementById("agentBadge");
+  if (!el) return;
+  if (!st) {
+    el.textContent = " · Agente: no detectado (se usará Render)";
+    el.style.color = "";
+  } else if (st.state === "ready") {
+    el.textContent = " · Agente local: conectado ✔";
+    el.style.color = "#16a34a";
+  } else if (st.state === "error") {
+    el.textContent = " · Agente local: error";
+    el.style.color = "#dc2626";
+  } else {
+    el.textContent = " · Agente local: instalando…";
+    el.style.color = "#d97706";
+  }
+}
+
+// Elige el compilador: agente local si responde; si no, el servidor de Render.
+async function elegirCompilador(btn) {
+  var st = await sondearAgente();
+  actualizarBadgeAgente(st);
+  if (!st) {
+    return { local: false, url: String(COMPILER_URL || "").replace(/\/+$/, "") };
+  }
+  while (st.state !== "ready") {
+    if (st.state === "error") {
+      throw new Error("El agente no pudo terminar su instalación: " + st.error + " (reintenta solo cada 30 s; revisa tu conexión a internet).");
+    }
+    btn.innerHTML = '<span class="spinner"></span>Preparando agente' + (st.percent != null ? " " + st.percent + "%" : "...");
+    showStatus("Preparando el agente (solo la primera vez, puede tardar 10-20 min): " + st.step + (st.detail ? " — " + st.detail : ""), "info");
+    await esperar(2000);
+    st = await sondearAgente();
+    actualizarBadgeAgente(st);
+    if (!st) throw new Error("Se perdió la conexión con el agente. ¿Cerraste su ventana?");
+  }
+  return { local: true, url: AGENT_URL };
+}
+
+window.addEventListener("load", function() { sondearAgente().then(actualizarBadgeAgente); });
+
+async function despertarServidor(baseUrl) {
+  for (var i = 0; i < 20; i++) {
+    var ctrl = new AbortController();
+    var to = setTimeout(function() { ctrl.abort(); }, 15000);
+    try {
+      var r = await fetch(baseUrl + "/", { signal: ctrl.signal });
+      clearTimeout(to);
+      if (r.ok) return true;
+    } catch (_e) {
+      clearTimeout(to);
+    }
+    await new Promise(function(done) { setTimeout(done, 3000); });
+  }
+  return false;
+}
+
 async function subirAESP32() {
   if (!("serial" in navigator)) {
     showStatus("Tu navegador no soporta Web Serial API. Usa Chrome o Edge en HTTPS.", "err");
@@ -1594,16 +1671,40 @@ async function subirAESP32() {
   var transport = null;
 
   try {
-    btn.innerHTML = '<span class="spinner"></span>Compilando...';
-    showStatus("Compilando codigo ESP32 en Render (" + fqbn + ")...", "info");
+    var comp = await elegirCompilador(btn);
+    var baseUrl = comp.url;
+    if (!comp.local) {
+      // Render gratis se duerme: despertarlo antes de mandar el codigo
+      btn.innerHTML = '<span class="spinner"></span>Despertando servidor...';
+      showStatus("Agente local no detectado: usando el servidor en Render. Despertando (~1 min si estaba dormido)...", "info");
+      var despierto = await despertarServidor(baseUrl);
+      if (!despierto) {
+        throw new Error("El servidor de compilacion no responde. Revisa que el servicio en Render este 'Live' y mira sus Logs.");
+      }
+    }
 
-    var baseUrl = String(COMPILER_URL || "").replace(/\/+$/, "");
-    var response = await fetch(baseUrl + "/compile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: code, fqbn: fqbn })
-    });
-    var data = await response.json();
+    btn.innerHTML = '<span class="spinner"></span>Compilando...';
+    showStatus("Compilando codigo ESP32 " + (comp.local ? "con el agente local" : "en Render") + " (" + fqbn + "). Puede tardar un poco...", "info");
+    var ctrl = new AbortController();
+    var timeoutId = setTimeout(function() { ctrl.abort(); }, 330000);
+    var response;
+    try {
+      response = await fetch(baseUrl + "/compile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code, fqbn: fqbn }),
+        signal: ctrl.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    var rawText = await response.text();
+    var data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (_e) {
+      throw new Error("El servidor respondio algo inesperado (HTTP " + response.status + "). Probablemente se reinicio al compilar (falta de memoria).");
+    }
     if (!response.ok || !data.success) {
       throw new Error(data.error || "Error al compilar el sketch ESP32.");
     }
@@ -1669,7 +1770,13 @@ async function subirAESP32() {
     await esploader.hardReset();
     showStatus("¡Listo! Programa subido al ESP32 correctamente.", "ok");
   } catch (err) {
-    showStatus("Error al subir a ESP32: " + err.message, "err");
+    var msg = err && err.message ? err.message : String(err);
+    if (err && err.name === "AbortError") {
+      msg = "La compilacion tardo demasiado y se cancelo. Si es la primera vez, reintenta (el servidor ya habra calentado).";
+    } else if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
+      msg = "No se pudo comunicar con el compilador. Si usas el agente local, verifica que su ventana siga abierta y que el navegador haya permitido el acceso a la red local; si usas Render, revisa sus Logs.";
+    }
+    showStatus("Error al subir a ESP32: " + msg, "err");
   } finally {
     try { if (transport) await transport.disconnect(); } catch (_e) {}
     btn.disabled = false;
