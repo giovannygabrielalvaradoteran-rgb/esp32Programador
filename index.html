@@ -85,6 +85,8 @@ input[type="file"]{display:none;}
 <button class="btn-ejemplo" onclick="cargarEjemplo('variables_tipos')">Variables con tipos</button>
 <button class="btn-ejemplo" onclick="cargarEjemplo('espnow_emisor')">ESP-NOW emisor</button>
 <button class="btn-ejemplo" onclick="cargarEjemplo('espnow_receptor')">ESP-NOW receptor</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('nucleos')">Dos nucleos</button>
+<button class="btn-ejemplo" onclick="cargarEjemplo('energia')">Deep sleep</button>
 </div>
 <div id="blocklyDiv"></div>
 <div class="controls">
@@ -182,6 +184,24 @@ input[type="file"]{display:none;}
 <block type="esp32_espnow_mensaje"></block>
 <block type="esp32_espnow_numero"></block>
 <block type="esp32_espnow_mac"></block>
+</category>
+<category name="Energia" colour="#2E7D32">
+<block type="esp32_deep_sleep"></block>
+<block type="esp32_light_sleep"></block>
+<block type="esp32_wake_pin"></block>
+<block type="esp32_wake_causa"></block>
+<block type="esp32_var_rtc"></block>
+<block type="esp32_cpu_freq"></block>
+<block type="esp32_cpu_freq_get"></block>
+<block type="esp32_wifi_ahorro"></block>
+<block type="esp32_wifi_apagar"></block>
+<block type="esp32_bt_apagar"></block>
+</category>
+<category name="Dos nucleos" colour="#455A64">
+<block type="esp32_tarea"></block>
+<block type="esp32_tarea_fin"></block>
+<block type="esp32_nucleo_actual"></block>
+<block type="esp32_candado"></block>
 </category>
 <category name="Salidas" colour="#E74C3C">
 <block type="esp32_tone"></block>
@@ -288,7 +308,9 @@ const COLORES = {
   MATEMATICAS: "#5C6BC0",
   VARIABLES: "#E65100",
   FUNCIONES: "#6D4C41",
-  ESPNOW: "#0097A7"
+  ESPNOW: "#0097A7",
+  ENERGIA: "#2E7D32",
+  NUCLEOS: "#455A64"
 };
 
 // Pines GPIO seguros y comunes en ESP32 DevKit V1 (38/30 pines)
@@ -1039,6 +1061,8 @@ ESP32Gen.init = function(workspace) {
   this.varTypes_ = Object.create(null);
   this.varBusy_ = Object.create(null);
   this.varDeclared_ = Object.create(null);
+  this.varRtc_ = Object.create(null);
+  this.taskStarts_ = Object.create(null);
   this.workspaceRef_ = workspace;
   this.nameDB_ = new Blockly.Names(this.RESERVED_WORDS_ || "");
   this.nameDB_.setVariableMap(workspace.getVariableMap());
@@ -1051,6 +1075,12 @@ ESP32Gen.init = function(workspace) {
     if (!activo) continue;
     var dn = this.nameDB_.getName(decl[di].getFieldValue("VAR"), "VARIABLE");
     this.varDeclared_[dn] = decl[di].getFieldValue("TIPO") || "ENTERO";
+  }
+  // Variables que se conservan durante el sueno profundo (memoria RTC)
+  var rtcs = workspace.getBlocksByType("esp32_var_rtc", false);
+  for (var ri = 0; ri < rtcs.length; ri++) {
+    var rAct = typeof rtcs[ri].isEnabled === "function" ? rtcs[ri].isEnabled() : !rtcs[ri].disabled;
+    if (rAct) this.varRtc_[this.nameDB_.getName(rtcs[ri].getFieldValue("VAR"), "VARIABLE")] = true;
   }
 };
 
@@ -1073,6 +1103,8 @@ ESP32Gen.finish = function(code) {
   this.varTypes_ = Object.create(null);
   this.varBusy_ = Object.create(null);
   this.varDeclared_ = Object.create(null);
+  this.varRtc_ = Object.create(null);
+  this.taskStarts_ = Object.create(null);
   this.workspaceRef_ = null;
   if (this.nameDB_) this.nameDB_.reset();
   // Orden: prototipos de funciones propias, includes/globales, funciones propias, rutas web, setup/loop
@@ -1094,7 +1126,10 @@ ESP32Gen.forBlock["esp32_setup_loop"] = function(block, generator) {
   var loopCode = generator.statementToCode(block, "LOOP");
   var autoSetup = "";
   for (var name in generator.setups_) autoSetup += generator.setups_[name];
-  return "void setup() {\n" + autoSetup + (setupCode || "\n") + "}\n\nvoid loop() {\n" + (loopCode || "\n") + "}\n";
+  // Las tareas en paralelo (otro nucleo) se arrancan al final de setup()
+  var arranques = "";
+  for (var tn in generator.taskStarts_) arranques += "  " + generator.taskStarts_[tn];
+  return "void setup() {\n" + autoSetup + ((setupCode + arranques) || "\n") + "}\n\nvoid loop() {\n" + (loopCode || "\n") + "}\n";
 };
 
 ESP32Gen.forBlock["esp32_pin_mode"] = function(block) { return "pinMode(" + block.getFieldValue("PIN") + ", " + block.getFieldValue("MODE") + ");\n"; };
@@ -1602,7 +1637,7 @@ function buscarDefinicion_(callBlock) {
 ESP32Gen.generarFunciones_ = function(workspace) {
   var tops = workspace.getTopBlocks(true);
   for (var i = 0; i < tops.length; i++) {
-    if (tops[i].type === "procedures_defnoreturn" || tops[i].type === "procedures_defreturn") {
+    if (tops[i].type === "procedures_defnoreturn" || tops[i].type === "procedures_defreturn" || tops[i].type === "esp32_tarea") {
       this.blockToCode(tops[i]);
     }
   }
@@ -1688,7 +1723,7 @@ var TIPOS_EXPR = {
   esp32_bt_texto: "TEXTO", esp32_bt_read_string: "TEXTO", esp32_wifi_ip: "TEXTO", esp32_http_get: "TEXTO",
   esp32_espnow_mensaje: "TEXTO", esp32_espnow_mac: "TEXTO", esp32_espnow_mi_mac: "TEXTO",
   logic_boolean: "BOOL", logic_compare: "BOOL", logic_operation: "BOOL", logic_negate: "BOOL",
-  esp32_serial_available: "BOOL", esp32_bt_available: "BOOL", esp32_wifi_connected: "BOOL", esp32_espnow_listo: "BOOL",
+  esp32_serial_available: "BOOL", esp32_bt_available: "BOOL", esp32_wifi_connected: "BOOL", esp32_espnow_listo: "BOOL", esp32_wake_causa: "BOOL",
   esp32_dht_temp: "DECIMAL", esp32_dht_hum: "DECIMAL", esp32_bmp_temp: "DECIMAL", esp32_bmp_pressure: "DECIMAL",
   esp32_bmp_altitude: "DECIMAL", esp32_espnow_numero: "DECIMAL"
 };
@@ -1743,7 +1778,9 @@ ESP32Gen.declararVariable_ = function(v) {
   var key = "var_decl_" + v;
   if (this.definitions_[key]) return;
   var tipo = this.tipoVariable_(v);
-  this.definitions_[key] = TIPO_VAR_C[tipo] + " " + v + " = " + TIPO_INIT_VAR[tipo] + ";";
+  // RTC_DATA_ATTR conserva el valor al despertar del sueno profundo (no sirve para String)
+  var pref = (this.varRtc_[v] && tipo !== "TEXTO") ? "RTC_DATA_ATTR " : "";
+  this.definitions_[key] = pref + TIPO_VAR_C[tipo] + " " + v + " = " + TIPO_INIT_VAR[tipo] + ";";
 };
 
 // ========== ESP-NOW ==========
@@ -1939,6 +1976,239 @@ ESP32Gen.forBlock["esp32_espnow_mensaje"] = function(block, generator) { espnowB
 ESP32Gen.forBlock["esp32_espnow_numero"] = function(block, generator) { espnowBase_(generator); return ["espnowMensaje.toFloat()", ESP32Gen.ORDER_ATOMIC]; };
 ESP32Gen.forBlock["esp32_espnow_mac"] = function(block, generator) { espnowBase_(generator); return ["espnowMac", ESP32Gen.ORDER_ATOMIC]; };
 
+// ========== AHORRO DE ENERGIA ==========
+var UNIDADES_TIEMPO = [["segundos", "1000000.0"], ["milisegundos", "1000.0"], ["minutos", "60000000.0"]];
+
+function energiaBase_(generator) {
+  generator.definitions_["include_esp_sleep"] = "#include <esp_sleep.h>\n#include <driver/gpio.h>";
+}
+// Pin de despertar: ext0 en ESP32/S3; wakeup por GPIO en chips sin ext0 (C3...)
+var DESPERTAR_PIN_FUNC = [
+  '// Configura un pin como fuente de despertar (nivel: 1 = ALTO, 0 = BAJO)',
+  'void espDespertarPin(int pin, int nivel) {',
+  '#if SOC_PM_SUPPORT_EXT0_WAKEUP || SOC_PM_SUPPORT_EXT_WAKEUP',
+  '  esp_sleep_enable_ext0_wakeup((gpio_num_t)pin, nivel);',
+  '#else',
+  '  gpio_wakeup_enable((gpio_num_t)pin, nivel ? GPIO_INTR_HIGH_LEVEL : GPIO_INTR_LOW_LEVEL);',
+  '  esp_sleep_enable_gpio_wakeup();',
+  '#if SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP',
+  '  esp_deep_sleep_enable_gpio_wakeup(1ULL << pin, nivel ? ESP_GPIO_WAKEUP_GPIO_HIGH : ESP_GPIO_WAKEUP_GPIO_LOW);',
+  '#endif',
+  '#endif',
+  '}'
+].join("\n");
+
+Blockly.Blocks["esp32_deep_sleep"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendValueInput("TIEMPO").appendField("dormir profundo (deep sleep) durante");
+    this.appendDummyInput().appendField(new Blockly.FieldDropdown(UNIDADES_TIEMPO), "UNIDAD");
+    this.setInputsInline(true);
+    this.setPreviousStatement(true, null);
+    this.setTooltip("Apaga casi todo (consumo minimo). Al despertar la placa se REINICIA y vuelve a ejecutar setup(). Las variables se pierden salvo las marcadas como 'se conserva al dormir'.");
+  }
+};
+Blockly.Blocks["esp32_light_sleep"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendValueInput("TIEMPO").appendField("dormir ligero (light sleep) durante");
+    this.appendDummyInput().appendField(new Blockly.FieldDropdown(UNIDADES_TIEMPO), "UNIDAD");
+    this.setInputsInline(true);
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Pausa con poco consumo y continua despues del bloque, sin reiniciar. La conexion WiFi/Bluetooth se pierde mientras duerme.");
+  }
+};
+Blockly.Blocks["esp32_wake_pin"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput()
+      .appendField("despertar tambien por el pin")
+      .appendField(new Blockly.FieldNumber(4, 0, 48, 1), "PIN")
+      .appendField("cuando este")
+      .appendField(new Blockly.FieldDropdown([["ALTO", "1"], ["BAJO", "0"]]), "NIVEL");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Ponlo ANTES de dormir. ESP32: usa pines RTC (0,2,4,12-15,25-27,32-39). ESP32-S3: GPIO 0-21. ESP32-C3: GPIO 0-5. Usa una resistencia pull-up/pull-down externa.");
+  }
+};
+Blockly.Blocks["esp32_wake_causa"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput()
+      .appendField("desperto por")
+      .appendField(new Blockly.FieldDropdown([["primer encendido o reinicio", "UNDEFINED"], ["temporizador", "TIMER"], ["pin", "PIN"]]), "CAUSA");
+    this.setOutput(true, null);
+    this.setTooltip("Verdadero si la placa desperto por esa causa. Sirve al inicio del programa para saber de donde viene.");
+  }
+};
+Blockly.Blocks["esp32_var_rtc"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput()
+      .appendField("la variable")
+      .appendField(new Blockly.FieldVariable("variable"), "VAR")
+      .appendField("se conserva al dormir profundo");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Guarda el valor en la memoria RTC para que sobreviva al deep sleep (empieza en 0 solo al encender). No funciona con variables de texto.");
+  }
+};
+Blockly.Blocks["esp32_cpu_freq"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput()
+      .appendField("velocidad del procesador")
+      .appendField(new Blockly.FieldDropdown([["80 MHz (ahorra)", "80"], ["160 MHz", "160"], ["240 MHz (maxima)", "240"]]), "MHZ");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Menos MHz = menos consumo. Con WiFi o Bluetooth usa 80 o mas. El ESP32-C3 llega hasta 160.");
+  }
+};
+Blockly.Blocks["esp32_cpu_freq_get"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput().appendField("velocidad actual del procesador (MHz)");
+    this.setOutput(true, null);
+  }
+};
+Blockly.Blocks["esp32_wifi_ahorro"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput()
+      .appendField("WiFi ahorro de energia")
+      .appendField(new Blockly.FieldDropdown([["activar", "true"], ["desactivar", "false"]]), "ESTADO");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Con el ahorro activado el WiFi apaga la radio entre paquetes (modem sleep). Responde un poco mas lento.");
+  }
+};
+Blockly.Blocks["esp32_wifi_apagar"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput().appendField("apagar WiFi");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+Blockly.Blocks["esp32_bt_apagar"] = {
+  init: function() {
+    this.setColour(COLORES.ENERGIA);
+    this.appendDummyInput().appendField("apagar Bluetooth");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+  }
+};
+
+function codigoTemporizador_(block, generator) {
+  var t = generator.valueToCode(block, "TIEMPO", ESP32Gen.ORDER_NONE) || "5";
+  return "Serial.flush();\nesp_sleep_enable_timer_wakeup((uint64_t)((double)(" + t + ") * " + block.getFieldValue("UNIDAD") + "));\n";
+}
+ESP32Gen.forBlock["esp32_deep_sleep"] = function(block, generator) {
+  energiaBase_(generator);
+  return codigoTemporizador_(block, generator) + "esp_deep_sleep_start();\n";
+};
+ESP32Gen.forBlock["esp32_light_sleep"] = function(block, generator) {
+  energiaBase_(generator);
+  return codigoTemporizador_(block, generator) + "esp_light_sleep_start();\n";
+};
+ESP32Gen.forBlock["esp32_wake_pin"] = function(block, generator) {
+  energiaBase_(generator);
+  generator.definitions_["func_despertar_pin"] = DESPERTAR_PIN_FUNC;
+  var pin = Math.max(0, Math.min(48, parseInt(block.getFieldValue("PIN"), 10) || 0));
+  return "espDespertarPin(" + pin + ", " + (block.getFieldValue("NIVEL") === "1" ? 1 : 0) + ");\n";
+};
+ESP32Gen.forBlock["esp32_wake_causa"] = function(block, generator) {
+  energiaBase_(generator);
+  var c = block.getFieldValue("CAUSA");
+  var cond;
+  if (c === "TIMER") cond = "(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER)";
+  else if (c === "PIN") cond = "(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 || esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1 || esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO)";
+  else cond = "(esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED)";
+  return [cond, ESP32Gen.ORDER_ATOMIC];
+};
+ESP32Gen.forBlock["esp32_var_rtc"] = function() { return ""; };
+ESP32Gen.forBlock["esp32_cpu_freq"] = function(block) { return "setCpuFrequencyMhz(" + block.getFieldValue("MHZ") + ");\n"; };
+ESP32Gen.forBlock["esp32_cpu_freq_get"] = function() { return ["getCpuFrequencyMhz()", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_wifi_ahorro"] = function(block, generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  return "WiFi.setSleep(" + block.getFieldValue("ESTADO") + ");\n";
+};
+ESP32Gen.forBlock["esp32_wifi_apagar"] = function(block, generator) {
+  generator.definitions_["include_wifi"] = "#include <WiFi.h>";
+  return "WiFi.disconnect(true);\nWiFi.mode(WIFI_OFF);\n";
+};
+ESP32Gen.forBlock["esp32_bt_apagar"] = function() { return "#if defined(CONFIG_BT_ENABLED)\nbtStop();\n#endif\n"; };
+
+// ========== DOS NUCLEOS ==========
+Blockly.Blocks["esp32_tarea"] = {
+  init: function() {
+    this.setColour(COLORES.NUCLEOS);
+    this.appendDummyInput()
+      .appendField("tarea en paralelo")
+      .appendField(new Blockly.FieldTextInput("tarea1"), "NOMBRE")
+      .appendField("en el nucleo")
+      .appendField(new Blockly.FieldDropdown([["0", "0"], ["1", "1"]]), "NUCLEO")
+      .appendField("memoria")
+      .appendField(new Blockly.FieldDropdown([["4 KB", "4096"], ["8 KB", "8192"], ["16 KB", "16384"]]), "PILA");
+    this.appendStatementInput("DO").appendField("repetir siempre");
+    this.setTooltip("Se ejecuta a la vez que loop(). loop() corre en el nucleo 1; el nucleo 0 lo comparte con WiFi/Bluetooth. Cada tarea necesita un nombre distinto. Deja a las tareas esperar con 'esperar' para no saturar.");
+  }
+};
+Blockly.Blocks["esp32_tarea_fin"] = {
+  init: function() {
+    this.setColour(COLORES.NUCLEOS);
+    this.appendDummyInput().appendField("terminar esta tarea");
+    this.setPreviousStatement(true, null);
+    this.setTooltip("Detiene la tarea paralela que contiene este bloque.");
+  }
+};
+Blockly.Blocks["esp32_nucleo_actual"] = {
+  init: function() {
+    this.setColour(COLORES.NUCLEOS);
+    this.appendDummyInput().appendField("nucleo donde corre este codigo");
+    this.setOutput(true, null);
+  }
+};
+Blockly.Blocks["esp32_candado"] = {
+  init: function() {
+    this.setColour(COLORES.NUCLEOS);
+    this.appendDummyInput().appendField("con candado (uno a la vez)");
+    this.appendStatementInput("DO").appendField("hacer");
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setTooltip("Protege variables o Serial que usan dos nucleos a la vez: mientras un nucleo ejecuta estos bloques, el otro espera. No pongas esperas largas dentro.");
+  }
+};
+
+ESP32Gen.forBlock["esp32_tarea"] = function(block, generator) {
+  if (generator.functionsDone_[block.id]) return null;
+  generator.functionsDone_[block.id] = true;
+  var limpio = String(block.getFieldValue("NOMBRE") || "tarea").replace(/[^A-Za-z0-9_]/g, "_") || "tarea";
+  var base = "tarea_" + limpio;
+  var nm = base;
+  var k = 2;
+  while (generator.userFunctions_[nm]) nm = base + "_" + (k++);
+  var nucleo = block.getFieldValue("NUCLEO") === "1" ? 1 : 0;
+  var pila = parseInt(block.getFieldValue("PILA"), 10) || 4096;
+  var previo = generator.funcParams_;
+  generator.funcParams_ = null;
+  var cuerpo = generator.statementToCode(block, "DO").replace(/^(?=.)/gm, "  ");
+  generator.funcParams_ = previo;
+  generator.definitions_["include_freertos"] = "#include <freertos/FreeRTOS.h>\n#include <freertos/task.h>\n#include <freertos/semphr.h>";
+  generator.definitions_["nucleos_macro"] = "#if CONFIG_FREERTOS_UNICORE\n#define NUCLEO_TAREA(n) 0\n#else\n#define NUCLEO_TAREA(n) (n)\n#endif";
+  generator.userFunctions_[nm] = "void " + nm + "(void *parametro) {\n  for (;;) {\n" + cuerpo + "    vTaskDelay(1);\n  }\n}\n";
+  generator.taskStarts_[nm] = "xTaskCreatePinnedToCore(" + nm + ", \"" + nm + "\", " + pila + ", NULL, 1, NULL, NUCLEO_TAREA(" + nucleo + "));\n";
+  return null;
+};
+ESP32Gen.forBlock["esp32_tarea_fin"] = function() { return "vTaskDelete(NULL);\n"; };
+ESP32Gen.forBlock["esp32_nucleo_actual"] = function() { return ["xPortGetCoreID()", ESP32Gen.ORDER_ATOMIC]; };
+ESP32Gen.forBlock["esp32_candado"] = function(block, generator) {
+  generator.definitions_["include_freertos"] = "#include <freertos/FreeRTOS.h>\n#include <freertos/task.h>\n#include <freertos/semphr.h>";
+  generator.definitions_["candado_global"] = "SemaphoreHandle_t candadoGlobal = xSemaphoreCreateMutex();";
+  return "xSemaphoreTake(candadoGlobal, portMAX_DELAY);\n" + generator.statementToCode(block, "DO") + "xSemaphoreGive(candadoGlobal);\n";
+};
+
 // ========== EJEMPLOS PRE-CARGADOS ESP32 ==========
 var EJEMPLOS = {
   blink: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"esp32_digital_write\" id=\"dw1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"d1\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value><next><block type=\"esp32_digital_write\" id=\"dw2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_delay\" id=\"d2\"><value name=\"MS\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1000</field></block></value></block></next></block></next></block></next></block></statement></block></xml>",
@@ -1955,6 +2225,8 @@ var EJEMPLOS = {
   variables_tipos: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><variables><variable id=\"v1\">nombre</variable><variable id=\"v2\">temp</variable><variable id=\"v3\">activo</variable></variables><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_var_tipo\" id=\"vt\"><field name=\"VAR\" id=\"v2\">temp</field><field name=\"TIPO\">DECIMAL</field></block></next></block></statement><statement name=\"LOOP\"><block type=\"variables_set\" id=\"s1\"><field name=\"VAR\" id=\"v1\">nombre</field><value name=\"VALUE\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Ana</field></block></value><next><block type=\"variables_set\" id=\"s2\"><field name=\"VAR\" id=\"v2\">temp</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">25.5</field></block></value><next><block type=\"variables_set\" id=\"s3\"><field name=\"VAR\" id=\"v3\">activo</field><value name=\"VALUE\"><block type=\"logic_compare\" id=\"lc\"><field name=\"OP\">GT</field><value name=\"A\"><block type=\"variables_get\" id=\"g1\"><field name=\"VAR\" id=\"v2\">temp</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">20</field></block></value></block></value><next><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"text_join\" id=\"j1\"><mutation items=\"2\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\">Hola </field></block></value><value name=\"ADD1\"><block type=\"variables_get\" id=\"g2\"><field name=\"VAR\" id=\"v1\">nombre</field></block></value></block></value><next><block type=\"esp32_serial_println\" id=\"p2\"><value name=\"TEXT\"><block type=\"variables_get\" id=\"g3\"><field name=\"VAR\" id=\"v2\">temp</field></block></value><next><block type=\"esp32_serial_println\" id=\"p3\"><value name=\"TEXT\"><block type=\"variables_get\" id=\"g4\"><field name=\"VAR\" id=\"v3\">activo</field></block></value><next><block type=\"esp32_delay\" id=\"d\"><value name=\"MS\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">2000</field></block></value></block></next></block></next></block></next></block></next></block></next></block></next></block></statement></block></xml>",
   espnow_emisor: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_espnow_init\" id=\"ei\"><field name=\"CANAL\">1</field><next><block type=\"esp32_serial_println\" id=\"p0\"><value name=\"TEXT\"><block type=\"esp32_espnow_mi_mac\" id=\"mm\"></block></value></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_espnow_broadcast\" id=\"eb\"><value name=\"DATO\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Hola desde el emisor</field></block></value><next><block type=\"esp32_delay\" id=\"d\"><value name=\"MS\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value></block></next></block></statement></block></xml>",
   espnow_receptor: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_espnow_init\" id=\"ei\"><field name=\"CANAL\">1</field><next><block type=\"esp32_serial_println\" id=\"p0\"><value name=\"TEXT\"><block type=\"esp32_espnow_mi_mac\" id=\"mm\"></block></value></block></next></block></next></block></statement><statement name=\"LOOP\"><block type=\"esp32_espnow_recibir\" id=\"er\"><statement name=\"DO\"><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"text_join\" id=\"j1\"><mutation items=\"4\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">De </field></block></value><value name=\"ADD1\"><block type=\"esp32_espnow_mac\" id=\"em\"></block></value><value name=\"ADD2\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\">: </field></block></value><value name=\"ADD3\"><block type=\"esp32_espnow_mensaje\" id=\"emj\"></block></value></block></value></block></statement></block></statement></block></xml>",
+  nucleos: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><variables><variable id=\"v1\">contador</variable></variables><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_pin_mode\" id=\"pm\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></next></block></statement><statement name=\"LOOP\"><block type=\"variables_set\" id=\"s1\"><field name=\"VAR\" id=\"v1\">contador</field><value name=\"VALUE\"><block type=\"math_arithmetic\" id=\"a1\"><field name=\"OP\">ADD</field><value name=\"A\"><block type=\"variables_get\" id=\"g1\"><field name=\"VAR\" id=\"v1\">contador</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1</field></block></value></block></value><next><block type=\"esp32_candado\" id=\"c1\"><statement name=\"DO\"><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"text_join\" id=\"j1\"><mutation items=\"4\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Nucleo </field></block></value><value name=\"ADD1\"><block type=\"esp32_nucleo_actual\" id=\"na\"></block></value><value name=\"ADD2\"><block type=\"text\" id=\"t2\"><field name=\"TEXT\"> contador </field></block></value><value name=\"ADD3\"><block type=\"variables_get\" id=\"g2\"><field name=\"VAR\" id=\"v1\">contador</field></block></value></block></value></block></statement><next><block type=\"esp32_delay\" id=\"d1\"><value name=\"MS\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1000</field></block></value></block></next></block></next></block></statement></block><block type=\"esp32_tarea\" id=\"tk\" x=\"20\" y=\"320\"><field name=\"NOMBRE\">parpadeo</field><field name=\"NUCLEO\">0</field><field name=\"PILA\">4096</field><statement name=\"DO\"><block type=\"esp32_digital_write\" id=\"w1\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"esp32_delay\" id=\"e1\"><value name=\"MS\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">200</field></block></value><next><block type=\"esp32_digital_write\" id=\"w2\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"esp32_delay\" id=\"e2\"><value name=\"MS\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">200</field></block></value></block></next></block></next></block></next></block></statement></block></xml>",
+  energia: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><variables><variable id=\"v1\">despertares</variable></variables><block type=\"esp32_setup_loop\" id=\"m\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_serial_begin\" id=\"sb\"><field name=\"BAUD\">115200</field><next><block type=\"esp32_var_rtc\" id=\"rt\"><field name=\"VAR\" id=\"v1\">despertares</field></block></next></block></statement><statement name=\"LOOP\"><block type=\"variables_set\" id=\"s1\"><field name=\"VAR\" id=\"v1\">despertares</field><value name=\"VALUE\"><block type=\"math_arithmetic\" id=\"a1\"><field name=\"OP\">ADD</field><value name=\"A\"><block type=\"variables_get\" id=\"g1\"><field name=\"VAR\" id=\"v1\">despertares</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1</field></block></value></block></value><next><block type=\"esp32_serial_println\" id=\"p1\"><value name=\"TEXT\"><block type=\"text_join\" id=\"j1\"><mutation items=\"2\"></mutation><value name=\"ADD0\"><block type=\"text\" id=\"t1\"><field name=\"TEXT\">Despertares: </field></block></value><value name=\"ADD1\"><block type=\"variables_get\" id=\"g2\"><field name=\"VAR\" id=\"v1\">despertares</field></block></value></block></value><next><block type=\"esp32_deep_sleep\" id=\"ds\"><value name=\"TIEMPO\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">10</field></block></value><field name=\"UNIDAD\">1000000.0</field></block></next></block></next></block></statement></block></xml>",
   parpadeo_millis: "<xml xmlns=\"https://developers.google.com/blockly/xml\"><block type=\"esp32_setup_loop\" id=\"main\" x=\"20\" y=\"20\"><statement name=\"SETUP\"><block type=\"esp32_pin_mode\" id=\"pm1\"><field name=\"PIN\">2</field><field name=\"MODE\">OUTPUT</field></block></statement><statement name=\"LOOP\"><block type=\"controls_if\" id=\"ci_principal\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc1\"><field name=\"OP\">GTE</field><value name=\"A\"><block type=\"math_arithmetic\" id=\"resta1\"><field name=\"OP\">MINUS</field><value name=\"A\"><block type=\"esp32_millis\" id=\"mil1\"></block></value><value name=\"B\"><block type=\"variables_get\" id=\"vg_ult1\"><field name=\"VAR\">ultimo</field></block></value></block></value><value name=\"B\"><block type=\"math_number\" id=\"n1\"><field name=\"NUM\">1000</field></block></value></block></value><statement name=\"DO0\"><block type=\"variables_set\" id=\"vs_ult\"><field name=\"VAR\">ultimo</field><value name=\"VALUE\"><block type=\"esp32_millis\" id=\"mil2\"></block></value><next><block type=\"controls_ifelse\" id=\"ci_estado\"><value name=\"IF0\"><block type=\"logic_compare\" id=\"lc2\"><field name=\"OP\">EQ</field><value name=\"A\"><block type=\"variables_get\" id=\"vg_est1\"><field name=\"VAR\">estado</field></block></value><value name=\"B\"><block type=\"math_number\" id=\"n2\"><field name=\"NUM\">1</field></block></value></block></value><statement name=\"DO0\"><block type=\"esp32_digital_write\" id=\"dw_off\"><field name=\"PIN\">2</field><field name=\"STATE\">LOW</field><next><block type=\"variables_set\" id=\"vs_est0\"><field name=\"VAR\">estado</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n3\"><field name=\"NUM\">0</field></block></value></block></next></block></statement><statement name=\"ELSE\"><block type=\"esp32_digital_write\" id=\"dw_on\"><field name=\"PIN\">2</field><field name=\"STATE\">HIGH</field><next><block type=\"variables_set\" id=\"vs_est1\"><field name=\"VAR\">estado</field><value name=\"VALUE\"><block type=\"math_number\" id=\"n4\"><field name=\"NUM\">1</field></block></value></block></next></block></statement></block></next></block></statement></block></statement></block></xml>"
 };
 
